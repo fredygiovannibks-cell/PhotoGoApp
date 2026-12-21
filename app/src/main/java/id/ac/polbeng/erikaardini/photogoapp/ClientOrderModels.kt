@@ -25,7 +25,7 @@ data class ClientOrder(
     val notes: String = "",
     @SerializedName("payment_method") val paymentMethod: String = "",
     @SerializedName("total_price") val totalPrice: Long = 0L,
-    val status: String = "Menunggu" // "Menunggu", "Dijadwalkan", "Selesai", "Dibatalkan"
+    val status: String = "Menunggu" // "Menunggu", "Dijadwalkan", "Pemotretan Berlangsung", "Foto Terkirim", "Selesai", "Dibatalkan"
 )
 
 class ClientOrderAdapter(
@@ -101,7 +101,25 @@ class ClientOrderAdapter(
                 holder.btnAction1.visibility = View.GONE
                 holder.btnCardAction2.visibility = View.GONE
             }
-            item.status.contains("Selesai", ignoreCase = true) -> {
+            item.status.contains("Foto Terkirim", ignoreCase = true) ||
+                    item.status.contains("Hasil Foto Dikirim", ignoreCase = true) ||
+                    item.status.equals("delivered", ignoreCase = true) -> {
+                holder.tvStatusBadge.text = "Hasil Foto Dikirim"
+                holder.tvStatusBadge.setBackgroundColor(Color.parseColor("#E0F2FE"))
+                holder.tvStatusBadge.setTextColor(Color.parseColor("#0369A1"))
+
+                holder.btnCardCancel.visibility = View.GONE
+                holder.btnAction1.visibility = View.VISIBLE
+                holder.btnCardAction2.visibility = View.VISIBLE
+
+                holder.btnAction1.text = "Lihat Foto"
+                holder.btnAction1.setTextColor(Color.parseColor("#0284C7"))
+                holder.btnAction1.setStrokeColorResource(android.R.color.transparent)
+
+                holder.btnCardAction2.text = "Selesaikan Pesanan"
+                holder.btnCardAction2.setBackgroundColor(Color.parseColor("#15803D"))
+            }
+            item.status.contains("Selesai", ignoreCase = true) || item.status.equals("completed", ignoreCase = true) -> {
                 holder.tvStatusBadge.text = "Selesai"
                 holder.tvStatusBadge.setBackgroundColor(Color.parseColor("#DCFCE7"))
                 holder.tvStatusBadge.setTextColor(Color.parseColor("#15803D"))
@@ -118,8 +136,22 @@ class ClientOrderAdapter(
                 holder.btnCardAction2.setBackgroundColor(Color.parseColor("#15803D"))
             }
             else -> {
-                val isScheduled = item.status.contains("Jadwal", ignoreCase = true) || item.status.contains("Konfirmasi", ignoreCase = true)
-                holder.tvStatusBadge.text = if (isScheduled) "Terpasang / Dijadwalkan" else "Menunggu Konfirmasi"
+                val isInProgress = item.status.contains("in_progress", ignoreCase = true) ||
+                        item.status.contains("Berlangsung", ignoreCase = true) ||
+                        item.status.contains("Proses Pemotretan", ignoreCase = true)
+
+                val isScheduled = isInProgress ||
+                        item.status.contains("Jadwal", ignoreCase = true) ||
+                        item.status.contains("Terkonfirmasi", ignoreCase = true) ||
+                        item.status.equals("confirmed", ignoreCase = true)
+
+                val badgeText = when {
+                    isInProgress -> "Pemotretan Berlangsung"
+                    isScheduled -> "Terkonfirmasi"
+                    else -> "Menunggu Konfirmasi"
+                }
+
+                holder.tvStatusBadge.text = badgeText
                 holder.tvStatusBadge.setBackgroundColor(Color.parseColor(if (isScheduled) "#DBEAFE" else "#FEF3C7"))
                 holder.tvStatusBadge.setTextColor(Color.parseColor(if (isScheduled) "#1D4ED8" else "#92400E"))
 

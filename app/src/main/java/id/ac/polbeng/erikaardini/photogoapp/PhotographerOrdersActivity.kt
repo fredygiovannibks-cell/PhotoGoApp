@@ -15,13 +15,13 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.ChipGroup
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.Executors
+import java.io.IOException
+import java.util.Locale
 
 class PhotographerOrdersActivity : AppCompatActivity() {
 
@@ -38,7 +38,6 @@ class PhotographerOrdersActivity : AppCompatActivity() {
     private var userName: String = "Fotografer"
     private var currentFilter: String = "all"
     private val allOrders = mutableListOf<JSONObject>()
-    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
@@ -145,66 +144,96 @@ class PhotographerOrdersActivity : AppCompatActivity() {
     }
 
     private fun fetchOrders() {
-        ioExecutor.execute {
-            try {
-                val url = URL("$BASE_URL/photographer/dashboard?profile_id=$profileId&id_profile=$profileId")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Accept", "application/json")
+        val url = "$BASE_URL/photographer/dashboard"
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .get()
+            .build()
+
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    allOrders.clear()
+                    applyFilter()
+                    Toast.makeText(
+                        this@PhotographerOrdersActivity,
+                        "Gagal memuat pesanan: ${e.localizedMessage ?: e.message}",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
+            }
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = readStream(stream)
-                conn.disconnect()
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val body = response.use { it.body?.string().orEmpty() }
 
-                val json = JSONObject(body)
-                if (code in 200..299 && json.optBoolean("success", false)) {
-                    val combined = mutableListOf<JSONObject>()
-                    appendArray(json.optJSONArray("upcoming_sessions"), "confirmed", combined)
-                    appendArray(json.optJSONArray("pending_requests"), "pending", combined)
-                    appendArray(json.optJSONArray("completed_sessions"), "completed", combined)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (!isSuccessful) {
+                        allOrders.clear()
+                        applyFilter()
+                        val msg = if (code == 401) {
+                            "Sesi login berakhir (401 Unauthenticated). Silakan login kembali."
+                        } else {
+                            ApiClient.parseError(body)
+                        }
+                        Toast.makeText(this@PhotographerOrdersActivity, msg, Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
 
-                    runOnUiThread {
+                    try {
+                        val root = JSONObject(body)
+                        val payload = root.optJSONObject("data") ?: root
+                        val combined = mutableListOf<JSONObject>()
+                        appendArray(payload.optJSONArray("upcoming_sessions"), "confirmed", combined)
+                        appendArray(payload.optJSONArray("pending_requests"), "pending", combined)
+                        appendArray(payload.optJSONArray("completed_sessions"), "completed", combined)
+
                         allOrders.clear()
                         allOrders.addAll(combined)
                         applyFilter()
-                    }
-                } else {
-                    runOnUiThread {
+                    } catch (_: Exception) {
                         allOrders.clear()
                         applyFilter()
+                        Toast.makeText(this@PhotographerOrdersActivity, "Gagal memproses data pesanan", Toast.LENGTH_SHORT).show()
                     }
                 }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    allOrders.clear()
-                    applyFilter()
-                    Toast.makeText(this, "Gagal memuat pesanan: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
             }
-        }
+        })
     }
 
     private fun appendArray(array: JSONArray?, defaultStatus: String, target: MutableList<JSONObject>) {
         if (array == null) return
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            if (!item.has("status") || item.optString("status").isBlank()) {
-                item.put("status", defaultStatus)
+            val rawStatus = item.optString("status", "").trim().lowercase(Locale.ROOT)
+            val normalizedStatus = when {
+                rawStatus.isBlank() -> defaultStatus
+                rawStatus == "pending_payment" || rawStatus == "menunggu" -> "pending"
+                rawStatus == "terkonfirmasi" || rawStatus == "in_progress" || rawStatus == "delivered" -> "confirmed"
+                rawStatus == "selesai" -> "completed"
+                else -> rawStatus
             }
+            item.put("status", normalizedStatus)
             target.add(item)
         }
     }
 
     private fun applyFilter() {
-        val filtered = if (currentFilter == "all") {
+        val activeFilter = when (chipGroupFilter.checkedChipId) {
+            R.id.chipFilterConfirmed -> "confirmed"
+            R.id.chipFilterPending -> "pending"
+            R.id.chipFilterCompleted -> "completed"
+            else -> currentFilter
+        }
+        currentFilter = activeFilter
+
+        val filtered = if (activeFilter == "all") {
             allOrders
         } else {
             allOrders.filter {
-                it.optString("status", "").equals(currentFilter, ignoreCase = true)
+                it.optString("status", "").trim().equals(activeFilter, ignoreCase = true)
             }
         }
 
@@ -216,18 +245,6 @@ class PhotographerOrdersActivity : AppCompatActivity() {
             rvOrders.visibility = View.VISIBLE
             tvEmptyOrders.visibility = View.GONE
         }
-    }
-
-    private fun readStream(stream: java.io.InputStream?): String {
-        if (stream == null) return ""
-        return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-            reader.readText()
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        ioExecutor.shutdown()
     }
 
     private class OrdersAdapter(
@@ -263,7 +280,7 @@ class PhotographerOrdersActivity : AppCompatActivity() {
             fun bind(item: JSONObject, onDetailClick: (JSONObject) -> Unit) {
                 val time = item.optString("event_time", item.optString("time_slot", "-"))
                 val date = item.optString("booking_date", item.optString("event_date", "-"))
-                val status = item.optString("status", "confirmed").lowercase()
+                val status = item.optString("status", "confirmed").lowercase(Locale.ROOT)
                 val title = item.optString("package_name", item.optString("category", "Sesi Pemotretan"))
                 val client = item.optString("client_name", item.optString("user_name", "Klien"))
                 val location = item.optString("location", "-")
@@ -274,7 +291,7 @@ class PhotographerOrdersActivity : AppCompatActivity() {
                 tvLocation.text = if (location.isNotBlank()) "📍 $location" else "-"
 
                 when (status) {
-                    "pending" -> {
+                    "pending", "pending_payment" -> {
                         tvStatus.text = "Menunggu"
                         tvStatus.setBackgroundColor(0xFFFEF3C7.toInt())
                         tvStatus.setTextColor(0xFF92400E.toInt())

@@ -329,11 +329,16 @@ class ClientHomeActivity : AppCompatActivity() {
         val excludedKeywords = listOf("Bebebe", "Nsbsd D", "Nsbsd", "Fotografer baru di PhotoGo.")
 
         var filtered = allPhotographers.filter { item ->
+            val name = item.safeName
+            val specialty = item.safeSpecialty
+            val category = item.safeCategory
+            val city = item.safeCity
+
             val isExcludedId = item.id in excludedIds
             val isExcludedText = excludedKeywords.any { kw ->
-                item.name.contains(kw, ignoreCase = true) ||
-                        item.specialty.contains(kw, ignoreCase = true) ||
-                        item.category.contains(kw, ignoreCase = true)
+                name.contains(kw, ignoreCase = true) ||
+                        specialty.contains(kw, ignoreCase = true) ||
+                        category.contains(kw, ignoreCase = true)
             }
 
             if (isExcludedId || isExcludedText) {
@@ -341,21 +346,24 @@ class ClientHomeActivity : AppCompatActivity() {
             }
 
             val matchesCategory = selectedCategory.equals("Semua", ignoreCase = true) ||
-                    item.category.contains(selectedCategory, ignoreCase = true) ||
-                    item.specialty.contains(selectedCategory, ignoreCase = true)
+                    category.contains(selectedCategory, ignoreCase = true) ||
+                    specialty.contains(selectedCategory, ignoreCase = true)
 
             val matchesSearch = searchQuery.isBlank() ||
-                    item.name.contains(searchQuery, ignoreCase = true) ||
-                    item.city.contains(searchQuery, ignoreCase = true) ||
-                    item.specialty.contains(searchQuery, ignoreCase = true) ||
-                    item.category.contains(searchQuery, ignoreCase = true)
+                    name.contains(searchQuery, ignoreCase = true) ||
+                    city.contains(searchQuery, ignoreCase = true) ||
+                    specialty.contains(searchQuery, ignoreCase = true) ||
+                    category.contains(searchQuery, ignoreCase = true)
 
             matchesCategory && matchesSearch
         }
 
         filtered = when (currentSortMode) {
-            "rating" -> filtered.sortedByDescending { it.rating }
-            "price" -> filtered.sortedBy { if (it.pricePerHour > 0L) it.pricePerHour else Long.MAX_VALUE }
+            "rating" -> filtered.sortedByDescending { it.safeRating }
+            "price" -> filtered.sortedBy {
+                val price = it.safePricePerHour
+                if (price > 0L) price else Long.MAX_VALUE
+            }
             else -> filtered
         }
 
@@ -364,9 +372,10 @@ class ClientHomeActivity : AppCompatActivity() {
     }
 
     private fun showDetailOrBookingOptions(photographer: ClientPhotographer) {
+        val safeName = photographer.safeName.ifBlank { "Fotografer" }
         val options = arrayOf("Pesan Fotografer", "Lihat Profil & Portofolio Detail")
         AlertDialog.Builder(this)
-            .setTitle(photographer.name.ifBlank { "Fotografer" })
+            .setTitle(safeName)
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> openBookingCheckout(photographer)
@@ -380,27 +389,28 @@ class ClientHomeActivity : AppCompatActivity() {
     private fun openPhotographerDetailActivity(photographer: ClientPhotographer) {
         val intent = Intent(this, PhotographerDetailActivity::class.java).apply {
             putExtra("id_profile", photographer.id)
-            putExtra("name", photographer.name)
-            putExtra("city", photographer.city)
-            putExtra("specialty", photographer.specialty)
-            putExtra("rating", photographer.rating)
-            putExtra("review_count", photographer.reviewCount)
-            putExtra("price_per_hour", photographer.pricePerHour)
-            putExtra("avatar", photographer.avatar)
+            putExtra("name", photographer.safeName)
+            putExtra("city", photographer.safeCity)
+            putExtra("specialty", photographer.safeSpecialty)
+            putExtra("rating", photographer.safeRating)
+            putExtra("review_count", photographer.safeReviewCount)
+            putExtra("price_per_hour", photographer.safePricePerHour)
+            putExtra("avatar", photographer.avatar.orEmpty())
         }
         startActivity(intent)
     }
 
     private fun openBookingCheckout(photographer: ClientPhotographer) {
+        val safeSpecialty = photographer.safeSpecialty.ifBlank { photographer.safeCategory }
         val intent = Intent(this, BookingCheckoutActivity::class.java).apply {
             putExtra("id_profile", photographer.id)
-            putExtra("name", photographer.name)
-            putExtra("city", photographer.city)
-            putExtra("specialty", photographer.specialty.ifBlank { photographer.category })
-            putExtra("rating", photographer.rating)
-            putExtra("review_count", photographer.reviewCount)
-            putExtra("price_per_hour", photographer.pricePerHour)
-            putExtra("avatar", photographer.avatar)
+            putExtra("name", photographer.safeName)
+            putExtra("city", photographer.safeCity)
+            putExtra("specialty", safeSpecialty)
+            putExtra("rating", photographer.safeRating)
+            putExtra("review_count", photographer.safeReviewCount)
+            putExtra("price_per_hour", photographer.safePricePerHour)
+            putExtra("avatar", photographer.avatar.orEmpty())
         }
         startActivity(intent)
     }

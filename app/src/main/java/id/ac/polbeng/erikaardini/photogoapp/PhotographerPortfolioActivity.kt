@@ -20,13 +20,15 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.chip.ChipGroup
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Locale
 import java.util.concurrent.Executors
 
 data class PortfolioItem(
@@ -39,12 +41,6 @@ data class PortfolioItem(
 )
 
 class PhotographerPortfolioActivity : AppCompatActivity() {
-
-    companion object {
-        private val BASE_API_URL = ApiClient.BASE_URL.removeSuffix("/")
-        private val PORTFOLIOS_URL = "$BASE_API_URL/photographer/portfolios"
-        private val PHOTOGRAPHERS_URL = "$BASE_API_URL/photographers"
-    }
 
     private var profileId: Int = -1
     private var userName: String = "Fotografer"
@@ -70,6 +66,7 @@ class PhotographerPortfolioActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_photographer_portfolio)
 
+        ApiClient.init(applicationContext)
         resolveProfileSession()
 
         rvPortfolios = findViewById(R.id.rvPhotographerPortfolio)
@@ -82,15 +79,14 @@ class PhotographerPortfolioActivity : AppCompatActivity() {
         rvPortfolios.layoutManager = LinearLayoutManager(this)
         rvPortfolios.adapter = adapter
 
-        if (profileId <= 0) {
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
             Toast.makeText(
                 this,
-                "Sesi profil fotografer tidak ditemukan. Silakan login ulang.",
+                "Sesi login tidak ditemukan. Silakan login kembali.",
                 Toast.LENGTH_LONG
             ).show()
-            updateEmptyState("Sesi profil fotografer tidak ditemukan.")
-        } else {
-            fetchPortfolios()
+            updateEmptyState("Sesi login tidak ditemukan. Silakan login kembali.")
         }
 
         findViewById<ImageButton>(R.id.btnBackPortfolio)?.setOnClickListener {
@@ -100,8 +96,9 @@ class PhotographerPortfolioActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnAddPortfolio)?.setOnClickListener {
             resolveProfileSession()
-            if (profileId <= 0) {
-                Toast.makeText(this, "Profil fotografer tidak valid.", Toast.LENGTH_SHORT).show()
+            val currentToken = SessionManager.getAuthToken(this)
+            if (currentToken.isNullOrBlank()) {
+                Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
             val intentAdd = Intent(this, AddPortfolioActivity::class.java).apply {
@@ -152,9 +149,7 @@ class PhotographerPortfolioActivity : AppCompatActivity() {
         overridePendingTransition(0, 0)
         resolveProfileSession()
         findBottomNav()?.selectedItemId = R.id.nav_fg_portfolio
-        if (profileId > 0) {
-            fetchPortfolios()
-        }
+        fetchPortfolios()
     }
 
     private fun showDeleteConfirmDialog(item: PortfolioItem) {
@@ -170,50 +165,50 @@ class PhotographerPortfolioActivity : AppCompatActivity() {
     }
 
     private fun deletePortfolioRequest(item: PortfolioItem) {
-        ioExecutor.execute {
-            try {
-                val url = URL("$PORTFOLIOS_URL/${item.idPortfolio}")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "DELETE"
-                    connectTimeout = 10000
-                    readTimeout = 10000
-                    setRequestProperty("Accept", "application/json")
-                }
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val url = "${ApiClient.BASE_URL}photographer/portfolios/${item.idPortfolio}"
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                }.orEmpty()
-                conn.disconnect()
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .delete()
+            .build()
 
-                val json = if (body.isNotBlank()) JSONObject(body) else JSONObject()
-                val ok = code in 200..299 && json.optBoolean("success", true)
-
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (ok) {
-                        Toast.makeText(this, "Portofolio berhasil dihapus", Toast.LENGTH_SHORT).show()
-                        allPortfolios.removeAll { it.idPortfolio == item.idPortfolio }
-                        applyFilter()
-                    } else {
-                        val msg = json.optString("message", "").ifBlank {
-                            "Gagal menghapus portofolio ($code)"
-                        }
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(
-                        this,
-                        "Gagal menghapus: ${e.localizedMessage}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this@PhotographerPortfolioActivity, "Gagal menghapus: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
             }
-        }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+                android.util.Log.d("PhotographerPortfolio", "DELETE portfolio status: $code, body: $bodyStr")
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isSuccessful) {
+                        Toast.makeText(this@PhotographerPortfolioActivity, "Portofolio berhasil dihapus", Toast.LENGTH_SHORT).show()
+                        allPortfolios.removeAll { it.idPortfolio == item.idPortfolio }
+                        applyFilter()
+                    } else if (code == 401) {
+                        Toast.makeText(
+                            this@PhotographerPortfolioActivity,
+                            "Sesi login berakhir (401 Unauthenticated). Silakan login kembali.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        val msg = ApiClient.parseError(bodyStr)
+                        Toast.makeText(this@PhotographerPortfolioActivity, "Gagal menghapus (HTTP $code): $msg", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        })
     }
 
     private fun resolveProfileSession() {
@@ -232,117 +227,87 @@ class PhotographerPortfolioActivity : AppCompatActivity() {
         }
     }
 
-    private fun fetchRealPhotographerProfileId(): Int? {
-        return try {
-            val url = URL(PHOTOGRAPHERS_URL)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json")
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let {
-                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-            }.orEmpty()
-            conn.disconnect()
-
-            if (code !in 200..299 || body.isBlank()) return null
-            val root = JSONObject(body)
-            val arr = root.optJSONArray("data") ?: return null
-
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val idProf = item.optInt("id_profile", -1)
-                val name = item.optString("name", "").trim()
-                if (idProf > 0 && name.equals(userName.trim(), ignoreCase = true)) {
-                    return idProf
-                }
-            }
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun requestPortfoliosById(targetId: Int): Pair<Int, List<PortfolioItem>> {
-        val url = URL("$PORTFOLIOS_URL?profile_id=$targetId")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10000
-            readTimeout = 10000
-            setRequestProperty("Accept", "application/json")
-        }
-
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = stream?.let {
-            BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-        }.orEmpty()
-        conn.disconnect()
-
-        if (code !in 200..299 || body.isBlank()) {
-            return code to emptyList()
-        }
-
-        val root = JSONObject(body)
-        val arr: JSONArray = root.optJSONArray("data") ?: JSONArray()
-        val parsedList = mutableListOf<PortfolioItem>()
-
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            parsedList.add(
-                PortfolioItem(
-                    idPortfolio = obj.optInt("id_portfolio", i + 1),
-                    idProfile = obj.optInt("id_profile", targetId),
-                    title = obj.optString("title", "").trim(),
-                    category = obj.optString("category", "Umum").trim(),
-                    description = obj.optString("description", "").trim(),
-                    imageUrl = obj.optString("image_url", "").trim()
-                )
-            )
-        }
-        return code to parsedList
-    }
-
     private fun fetchPortfolios() {
-        var targetId = profileId
-        if (targetId <= 0) return
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            updateEmptyState("Sesi login tidak ditemukan. Silakan login kembali.")
+            return
+        }
+        val url = "${ApiClient.BASE_URL}photographer/portfolios"
 
-        ioExecutor.execute {
-            try {
-                var (code, parsedList) = requestPortfoliosById(targetId)
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .get()
+            .build()
 
-                if (code in 200..299 && parsedList.isEmpty()) {
-                    val syncedId = fetchRealPhotographerProfileId()
-                    if (syncedId != null && syncedId > 0 && syncedId != targetId) {
-                        targetId = syncedId
-                        profileId = syncedId
-                        SessionManager.savePhotographerSession(this, profileId, userName)
-                        val retried = requestPortfoliosById(targetId)
-                        code = retried.first
-                        parsedList = retried.second
-                    }
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    updateEmptyState("Gagal memuat portofolio: ${e.localizedMessage ?: e.message}")
                 }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+                android.util.Log.d("PhotographerPortfolio", "GET portfolios status: $code, body: $bodyStr")
 
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (code !in 200..299) {
-                        updateEmptyState("Gagal memuat portofolio ($code).")
+                    if (!isSuccessful) {
+                        val msg = if (code == 401) {
+                            "Sesi login tidak valid atau telah berakhir (401 Unauthenticated). Silakan login kembali."
+                        } else {
+                            "Gagal memuat portofolio (HTTP $code): ${ApiClient.parseError(bodyStr)}"
+                        }
+                        updateEmptyState(msg)
                         return@runOnUiThread
                     }
-                    allPortfolios.clear()
-                    allPortfolios.addAll(parsedList)
-                    applyFilter()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    updateEmptyState("Koneksi gagal: ${e.localizedMessage}")
+
+                    try {
+                        val root = JSONObject(bodyStr)
+                        val arr = when {
+                            root.optJSONArray("data") != null -> root.optJSONArray("data")
+                            root.optJSONObject("data")?.optJSONArray("data") != null -> root.optJSONObject("data")?.optJSONArray("data")
+                            root.optJSONArray("portfolios") != null -> root.optJSONArray("portfolios")
+                            else -> JSONArray()
+                        } ?: JSONArray()
+                        val parsedList = mutableListOf<PortfolioItem>()
+
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            android.util.Log.d("PhotographerPortfolio", "Portfolio item[$i] JSON: $obj")
+
+                            val rawDesc = when {
+                                obj.has("description") && !obj.isNull("description") -> obj.optString("description", "")
+                                obj.has("deskripsi") && !obj.isNull("deskripsi") -> obj.optString("deskripsi", "")
+                                obj.has("caption") && !obj.isNull("caption") -> obj.optString("caption", "")
+                                obj.has("notes") && !obj.isNull("notes") -> obj.optString("notes", "")
+                                else -> ""
+                            }
+
+                            parsedList.add(
+                                PortfolioItem(
+                                    idPortfolio = obj.optInt("id", obj.optInt("id_portfolio", i + 1)),
+                                    idProfile = obj.optInt("photographer_profile_id", obj.optInt("id_profile", profileId)),
+                                    title = obj.optString("title", "").trim(),
+                                    category = obj.optString("category", "Umum").trim(),
+                                    description = rawDesc.trim(),
+                                    imageUrl = ApiClient.normalizeImageUrl(obj.optString("image_url", obj.optString("image_path", "")))
+                                )
+                            )
+                        }
+
+                        allPortfolios.clear()
+                        allPortfolios.addAll(parsedList)
+                        applyFilter()
+                    } catch (e: Exception) {
+                        updateEmptyState("Gagal memproses data portofolio.")
+                    }
                 }
             }
-        }
+        })
     }
 
     private fun applyFilter() {

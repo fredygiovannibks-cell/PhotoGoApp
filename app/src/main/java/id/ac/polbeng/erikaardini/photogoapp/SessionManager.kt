@@ -10,18 +10,60 @@ object SessionManager {
     private const val KEY_USER_NAME = "user_name"
     private const val KEY_USER_ID = "user_id"
     private const val KEY_ROLE = "role"
+    private const val KEY_AUTH_TOKEN = "auth_token"
+    private const val KEY_LEGACY_TOKEN = "token"
+
+    @Volatile
+    private var cachedToken: String? = null
+
+    private fun normalizeToken(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val withoutPrefix = if (trimmed.startsWith("Bearer ", ignoreCase = true)) {
+            trimmed.substring(7).trim()
+        } else {
+            trimmed
+        }
+        return withoutPrefix.takeIf { it.isNotEmpty() }
+    }
+
+    fun saveAuthToken(context: Context, token: String?) {
+        val normalized = normalizeToken(token) ?: return
+        cachedToken = normalized
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_AUTH_TOKEN, normalized)
+            .remove(KEY_LEGACY_TOKEN)
+            .apply()
+    }
+
+    fun getAuthToken(context: Context): String? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val stored = normalizeToken(
+            prefs.getString(KEY_AUTH_TOKEN, null)
+                ?: prefs.getString(KEY_LEGACY_TOKEN, null)
+        )
+        if (stored != null) {
+            cachedToken = stored
+            return stored
+        }
+        return cachedToken
+    }
+
+    fun getCachedToken(): String? = cachedToken
 
     fun savePhotographerSession(
         context: Context,
         profileId: Int,
         userName: String,
         userId: Int = -1,
-        role: String = "photographer"
+        role: String = "photographer",
+        token: String? = null
     ) {
         val validProfileId = if (profileId > 0) profileId else -1
         val validName = userName.trim().ifBlank { "Fotografer" }
 
-        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_PROFILE_ID, validProfileId)
             .putString(KEY_USER_NAME, validName)
@@ -29,6 +71,12 @@ object SessionManager {
 
         if (userId > 0) {
             editor.putInt(KEY_USER_ID, userId)
+        }
+        val normalized = normalizeToken(token)
+        if (normalized != null) {
+            cachedToken = normalized
+            editor.putString(KEY_AUTH_TOKEN, normalized)
+            editor.remove(KEY_LEGACY_TOKEN)
         }
 
         editor.apply()
@@ -38,10 +86,11 @@ object SessionManager {
         context: Context,
         userName: String,
         userId: Int = -1,
-        role: String = "client"
+        role: String = "client",
+        token: String? = null
     ) {
         val cleanName = userName.trim()
-        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ROLE, role)
 
@@ -51,12 +100,18 @@ object SessionManager {
         if (userId > 0) {
             editor.putInt(KEY_USER_ID, userId)
         }
+        val normalized = normalizeToken(token)
+        if (normalized != null) {
+            cachedToken = normalized
+            editor.putString(KEY_AUTH_TOKEN, normalized)
+            editor.remove(KEY_LEGACY_TOKEN)
+        }
 
         editor.apply()
     }
 
     fun getProfileId(context: Context, intentProfileId: Int = -1): Int {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (intentProfileId > 0) {
             prefs.edit().putInt(KEY_PROFILE_ID, intentProfileId).apply()
             return intentProfileId
@@ -66,7 +121,7 @@ object SessionManager {
     }
 
     fun getUserName(context: Context, intentUserName: String? = null): String {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val fromIntent = intentUserName?.trim()?.takeIf { it.isNotEmpty() }
         if (fromIntent != null) {
             prefs.edit().putString(KEY_USER_NAME, fromIntent).apply()
@@ -102,7 +157,8 @@ object SessionManager {
     }
 
     fun clearSession(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        cachedToken = null
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .clear()
             .apply()

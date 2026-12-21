@@ -20,28 +20,22 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
 import java.text.NumberFormat
 import java.util.Locale
-import java.util.concurrent.Executors
 
 class PhotographerPackagesActivity : AppCompatActivity() {
 
-    companion object {
-        private val BASE_API_URL = ApiClient.BASE_URL.removeSuffix("/")
-        private val PACKAGES_URL = "$BASE_API_URL/photographer/packages"
-        private val PHOTOGRAPHERS_URL = "$BASE_API_URL/photographers"
-    }
-
     private var profileId: Int = -1
     private var userName: String = "Fotografer"
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var activeFetchCall: Call? = null
 
     private lateinit var tvSummary: TextView
     private lateinit var rvPackages: RecyclerView
@@ -54,6 +48,7 @@ class PhotographerPackagesActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_photographer_packages)
 
+        ApiClient.init(applicationContext)
         resolveProfileSession()
 
         tvSummary = findViewById(R.id.tvPackagesSummary)
@@ -64,15 +59,7 @@ class PhotographerPackagesActivity : AppCompatActivity() {
             items = emptyList(),
             onEditClick = { item -> showPackageFormDialog(existingPackage = item) },
             onDeleteClick = { item -> confirmDeletePackage(item) },
-            onToggleActive = { item, isChecked ->
-                item.put("is_active", isChecked)
-                updateSummaryOnly()
-                rvPackages.post {
-                    if (!isFinishing && !isDestroyed) {
-                        adapter.notifyDataSetChanged()
-                    }
-                }
-            }
+            onToggleActive = { item, isChecked -> togglePackageActiveRequest(item, isChecked) }
         )
         rvPackages.layoutManager = LinearLayoutManager(this)
         rvPackages.adapter = adapter
@@ -83,23 +70,12 @@ class PhotographerPackagesActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.btnCreatePackage)?.setOnClickListener {
-            if (profileId <= 0) {
-                Toast.makeText(this, "Profil fotografer tidak valid.", Toast.LENGTH_SHORT).show()
+            val token = SessionManager.getAuthToken(this)
+            if (token.isNullOrBlank()) {
+                Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
             showPackageFormDialog(existingPackage = null)
-        }
-
-        if (profileId > 0) {
-            tvSummary.text = "Memuat paket... (ID: $profileId)"
-            fetchPackages()
-        } else {
-            Toast.makeText(
-                this,
-                "Sesi profil fotografer tidak ditemukan. Silakan login ulang.",
-                Toast.LENGTH_LONG
-            ).show()
-            renderPackages()
         }
     }
 
@@ -107,11 +83,7 @@ class PhotographerPackagesActivity : AppCompatActivity() {
         super.onResume()
         overridePendingTransition(0, 0)
         resolveProfileSession()
-        if (profileId > 0) {
-            fetchPackages()
-        } else {
-            renderPackages()
-        }
+        fetchPackages()
     }
 
     private fun resolveProfileSession() {
@@ -130,81 +102,140 @@ class PhotographerPackagesActivity : AppCompatActivity() {
     }
 
     private fun fetchPackages() {
-        val targetProfileId = profileId
-        if (targetProfileId <= 0) return
+        activeFetchCall?.cancel()
+        activeFetchCall = null
 
-        ioExecutor.execute {
-            try {
-                val url = URL("$PACKAGES_URL?profile_id=$targetProfileId")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Accept", "application/json")
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            packagesList.clear()
+            showFetchError(
+                summaryText = "Sesi login tidak ditemukan",
+                detailMessage = "Sesi login tidak ditemukan atau telah berakhir. Silakan login kembali."
+            )
+            return
+        }
+
+        tvSummary.text = "Memuat paket..."
+        val url = "${ApiClient.BASE_URL}photographer/packages"
+
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .get()
+            .build()
+
+        val call = ApiClient.okHttpClient.newCall(request)
+        activeFetchCall = call
+
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (call.isCanceled()) return
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val reason = e.localizedMessage ?: e.message ?: "Tidak dapat terhubung ke server"
+                    showFetchError(
+                        summaryText = "Gagal memuat paket",
+                        detailMessage = "Gagal memuat paket: $reason"
+                    )
                 }
+            }
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                }.orEmpty()
-                conn.disconnect()
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+                android.util.Log.d("PhotographerPackages", "GET packages status: $code, body: $bodyStr")
 
-                val parsed = mutableListOf<JSONObject>()
-                if (code in 200..299 && body.isNotBlank()) {
-                    val root = JSONObject(body)
-                    val array: JSONArray? = when {
-                        root.has("data") && root.opt("data") is JSONArray -> root.optJSONArray("data")
-                        root.has("packages") && root.opt("packages") is JSONArray -> root.optJSONArray("packages")
-                        root.optJSONObject("data")?.has("packages") == true ->
-                            root.optJSONObject("data")?.optJSONArray("packages")
-                        else -> null
-                    }
-                    if (array != null) {
-                        for (i in 0 until array.length()) {
-                            array.optJSONObject(i)?.let { parsed.add(it) }
-                        }
-                    }
-                }
+                if (call.isCanceled()) return
 
                 runOnUiThread {
-                    if (isFinishing || isDestroyed || targetProfileId != profileId) return@runOnUiThread
-                    if (code in 200..299) {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isSuccessful) {
+                        val parsed = parsePackagesArray(bodyStr)
                         packagesList.clear()
                         packagesList.addAll(parsed)
                         renderPackages()
+                    } else if (code == 401) {
+                        packagesList.clear()
+                        val serverMsg = ApiClient.parseError(bodyStr)
+                        val detail = if (serverMsg.isNotBlank() && !serverMsg.equals("Unauthenticated.", ignoreCase = true)) {
+                            "Sesi login tidak valid atau telah berakhir (401): $serverMsg. Silakan login kembali."
+                        } else {
+                            "Sesi login tidak valid atau telah berakhir (401 Unauthenticated). Silakan login kembali."
+                        }
+                        showFetchError(
+                            summaryText = "Gagal memuat paket (401 Unauthenticated)",
+                            detailMessage = detail
+                        )
                     } else {
-                        Toast.makeText(
-                            this,
-                            parseErrorMessage(body, code),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val errorMsg = ApiClient.parseError(bodyStr)
+                        showFetchError(
+                            summaryText = "Gagal memuat paket (HTTP $code)",
+                            detailMessage = "Gagal memuat paket (HTTP $code): $errorMsg"
+                        )
                     }
                 }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(
-                        this,
-                        "Gagal memuat paket: ${e.localizedMessage}",
-                        Toast.LENGTH_SHORT
-                    ).show()
+            }
+        })
+    }
+
+    private fun parsePackagesArray(bodyStr: String): List<JSONObject> {
+        val result = mutableListOf<JSONObject>()
+        val trimmed = bodyStr.trim()
+        if (trimmed.isEmpty()) return result
+
+        try {
+            val array: JSONArray? = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+            } else {
+                val root = JSONObject(trimmed)
+                when {
+                    root.optJSONArray("data") != null -> root.optJSONArray("data")
+                    root.optJSONObject("data")?.optJSONArray("data") != null -> root.optJSONObject("data")?.optJSONArray("data")
+                    root.optJSONObject("data")?.optJSONArray("packages") != null -> root.optJSONObject("data")?.optJSONArray("packages")
+                    root.optJSONArray("packages") != null -> root.optJSONArray("packages")
+                    else -> null
                 }
             }
+            if (array != null) {
+                for (i in 0 until array.length()) {
+                    array.optJSONObject(i)?.let { result.add(it) }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("PhotographerPackages", "Error parsing packages JSON: ${e.message}", e)
+        }
+        return result
+    }
+
+    private fun showFetchError(summaryText: String, detailMessage: String) {
+        if (isFinishing || isDestroyed) return
+        tvSummary.text = summaryText
+        adapter.updateData(packagesList.toList())
+
+        if (packagesList.isEmpty()) {
+            rvPackages.visibility = View.GONE
+            tvEmptyPackages.visibility = View.VISIBLE
+            tvEmptyPackages.text = detailMessage
+        } else {
+            rvPackages.visibility = View.VISIBLE
+            tvEmptyPackages.visibility = View.GONE
+        }
+
+        Toast.makeText(this, detailMessage, Toast.LENGTH_LONG).show()
+    }
+
+    private fun isPackageActive(item: JSONObject): Boolean {
+        return when (val activeVal = item.opt("is_active")) {
+            is Boolean -> activeVal
+            is Number -> activeVal.toInt() != 0
+            is String -> activeVal.equals("true", true) || activeVal == "1" || activeVal.equals("aktif", true)
+            else -> true
         }
     }
 
     private fun updateSummaryOnly() {
         val total = packagesList.size
-        val activeCount = packagesList.count { item ->
-            when (val activeVal = item.opt("is_active")) {
-                is Boolean -> activeVal
-                is Number -> activeVal.toInt() != 0
-                is String -> activeVal.equals("true", true) || activeVal == "1" || activeVal.equals("aktif", true)
-                else -> true
-            }
-        }
-        tvSummary.text = "$total Paket Terdaftar • $activeCount Aktif (ID: $profileId)"
+        val activeCount = packagesList.count { isPackageActive(it) }
+        tvSummary.text = "$total Paket Terdaftar • $activeCount Aktif"
     }
 
     private fun renderPackages() {
@@ -216,11 +247,13 @@ class PhotographerPackagesActivity : AppCompatActivity() {
             if (packagesList.isEmpty()) {
                 rvPackages.visibility = View.GONE
                 tvEmptyPackages.visibility = View.VISIBLE
+                tvEmptyPackages.text = "Belum ada paket layanan foto. Tekan + Buat Paket untuk menambahkan."
             } else {
                 rvPackages.visibility = View.VISIBLE
                 tvEmptyPackages.visibility = View.GONE
             }
         } catch (e: Exception) {
+            tvSummary.text = "Gagal menampilkan paket"
             Toast.makeText(this, "Error render: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
         }
     }
@@ -245,15 +278,21 @@ class PhotographerPackagesActivity : AppCompatActivity() {
         tvTitle.text = if (isEdit) "Edit Paket" else "Tambah Paket Baru"
         btnSave.text = if (isEdit) "Simpan Perubahan" else "Simpan Paket"
 
-        if (isEdit) {
-            etName.setText(existingPackage.optString("package_name", ""))
+        if (isEdit && existingPackage != null) {
+            etName.setText(existingPackage.optString("title", existingPackage.optString("package_name", "")))
             val rawPrice = existingPackage.optDouble("price", 0.0)
             if (rawPrice > 0.0) {
                 etPrice.setText(rawPrice.toLong().toString())
             }
-            etDescription.setText(existingPackage.optString("description", ""))
+            val desc = existingPackage.optString("description", "")
+            etDescription.setText(if (desc.equals("null", ignoreCase = true)) "" else desc)
 
-            val durationRaw = existingPackage.optString("duration_hours", existingPackage.optString("duration", ""))
+            val durationMinutes = existingPackage.optInt("duration_minutes", 0)
+            val durationRaw = if (durationMinutes > 0) {
+                "${(durationMinutes / 60).coerceAtLeast(1)} Jam"
+            } else {
+                existingPackage.optString("duration_hours", existingPackage.optString("duration", ""))
+            }
             val matchedIndex = durations.indexOfFirst {
                 it.equals(durationRaw, ignoreCase = true) ||
                         it.startsWith(durationRaw.substringBefore(" "))
@@ -298,9 +337,10 @@ class PhotographerPackagesActivity : AppCompatActivity() {
             val durationHours = parseDurationHours(durationLabel)
 
             dialog.dismiss()
-            if (isEdit) {
-                val packageId = existingPackage.optInt("id_package", existingPackage.optInt("id", -1))
-                updatePackageRequest(packageId, name, price, durationHours, description)
+            if (isEdit && existingPackage != null) {
+                val packageId = existingPackage.optInt("id", existingPackage.optInt("id_package", -1))
+                val isActive = isPackageActive(existingPackage)
+                updatePackageRequest(packageId, name, price, durationHours, description, isActive)
             } else {
                 createPackageRequest(name, price, durationHours, description)
             }
@@ -315,137 +355,69 @@ class PhotographerPackagesActivity : AppCompatActivity() {
         return numberPart.toDoubleOrNull() ?: 2.0
     }
 
-    private fun parseErrorMessage(body: String, fallbackCode: Int): String {
-        if (body.isBlank()) return "Gagal memproses paket ($fallbackCode)"
-        return try {
-            val json = JSONObject(body)
-            val msg = json.optString("message", "").trim()
-            val errorsObj = json.optJSONObject("errors")
-            if (errorsObj != null) {
-                val keys = errorsObj.keys()
-                if (keys.hasNext()) {
-                    val firstKey = keys.next()
-                    val firstArr = errorsObj.optJSONArray(firstKey)
-                    val detail = firstArr?.optString(0) ?: ""
-                    if (detail.isNotBlank()) return "$msg: $detail"
-                }
-            }
-            if (msg.isNotBlank()) "$msg ($fallbackCode)" else "Gagal memproses paket ($fallbackCode)"
-        } catch (_: Exception) {
-            "Gagal memproses paket ($fallbackCode)"
-        }
-    }
-
-    private fun fetchRealPhotographerProfileId(): Int? {
-        return try {
-            val url = URL(PHOTOGRAPHERS_URL)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json")
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let {
-                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-            }.orEmpty()
-            conn.disconnect()
-
-            if (code !in 200..299 || body.isBlank()) return null
-            val root = JSONObject(body)
-            val arr = root.optJSONArray("data") ?: return null
-
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val idProf = item.optInt("id_profile", -1)
-                val name = item.optString("name", "").trim()
-                if (idProf > 0 && name.equals(userName.trim(), ignoreCase = true)) {
-                    return idProf
-                }
-            }
-            null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun createPackageRequest(
         packageName: String,
         price: Double,
         durationHours: Double,
-        description: String,
-        isRetryAfterProfileSync: Boolean = false
+        description: String
     ) {
-        ioExecutor.execute {
-            try {
-                val payload = JSONObject().apply {
-                    put("profile_id", profileId)
-                    put("id_profile", profileId)
-                    put("package_name", packageName)
-                    put("price", price)
-                    put("duration_hours", durationHours)
-                    put("description", description)
-                    put("is_active", true)
-                }.toString()
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
+            return
+        }
 
-                val url = URL(PACKAGES_URL)
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                }
+        val url = "${ApiClient.BASE_URL}photographer/packages"
+        val durationMinutes = (durationHours * 60).toInt().coerceAtLeast(15)
 
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(payload)
-                    writer.flush()
-                }
+        val payload = JSONObject().apply {
+            put("title", packageName)
+            put("package_name", packageName)
+            put("price", price.toLong())
+            put("duration_minutes", durationMinutes)
+            put("duration_hours", durationHours)
+            put("max_photos", 30)
+            put("description", description)
+            put("is_active", true)
+        }.toString()
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                }.orEmpty()
-                conn.disconnect()
+        val requestBody = payload.toRequestBody("application/json".toMediaTypeOrNull())
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .post(requestBody)
+            .build()
 
-                val json = if (body.isNotBlank()) JSONObject(body) else JSONObject()
-                val ok = code in 200..299 && json.optBoolean("success", true)
-
-                if (!ok && code == 422 && !isRetryAfterProfileSync && body.contains("id profile", ignoreCase = true)) {
-                    val syncedId = fetchRealPhotographerProfileId()
-                    if (syncedId != null && syncedId > 0 && syncedId != profileId) {
-                        profileId = syncedId
-                        SessionManager.savePhotographerSession(this, profileId, userName)
-                        createPackageRequest(
-                            packageName,
-                            price,
-                            durationHours,
-                            description,
-                            isRetryAfterProfileSync = true
-                        )
-                        return@execute
-                    }
-                }
-
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (ok) {
-                        Toast.makeText(this, "Paket berhasil disimpan (ID: $profileId)", Toast.LENGTH_SHORT).show()
-                        fetchPackages()
-                    } else {
-                        Toast.makeText(this, parseErrorMessage(body, code), Toast.LENGTH_LONG).show()
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Koneksi gagal: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@PhotographerPackagesActivity, "Koneksi gagal: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
                 }
             }
-        }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+                android.util.Log.d("PhotographerPackages", "POST package status: $code, body: $bodyStr")
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isSuccessful) {
+                        Toast.makeText(this@PhotographerPackagesActivity, "Paket berhasil disimpan", Toast.LENGTH_SHORT).show()
+                        fetchPackages()
+                    } else if (code == 401) {
+                        Toast.makeText(
+                            this@PhotographerPackagesActivity,
+                            "Sesi login berakhir (401 Unauthenticated). Silakan login kembali.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        val errorMsg = ApiClient.parseError(bodyStr)
+                        Toast.makeText(this@PhotographerPackagesActivity, "Gagal menyimpan (HTTP $code): $errorMsg", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        })
     }
 
     private fun updatePackageRequest(
@@ -453,70 +425,76 @@ class PhotographerPackagesActivity : AppCompatActivity() {
         packageName: String,
         price: Double,
         durationHours: Double,
-        description: String
+        description: String,
+        isActive: Boolean
     ) {
         if (packageId <= 0) {
             Toast.makeText(this, "ID paket tidak valid untuk diperbarui", Toast.LENGTH_SHORT).show()
             return
         }
 
-        ioExecutor.execute {
-            try {
-                val payload = JSONObject().apply {
-                    put("profile_id", profileId)
-                    put("id_profile", profileId)
-                    put("package_name", packageName)
-                    put("price", price)
-                    put("duration_hours", durationHours)
-                    put("description", description)
-                }.toString()
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
+            return
+        }
 
-                val url = URL("$PACKAGES_URL/$packageId")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "PATCH"
-                    doOutput = true
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                }
+        val url = "${ApiClient.BASE_URL}photographer/packages/$packageId"
+        val durationMinutes = (durationHours * 60).toInt().coerceAtLeast(15)
 
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(payload)
-                    writer.flush()
-                }
+        val payload = JSONObject().apply {
+            put("title", packageName)
+            put("package_name", packageName)
+            put("price", price.toLong())
+            put("duration_minutes", durationMinutes)
+            put("duration_hours", durationHours)
+            put("max_photos", 30)
+            put("description", description)
+            put("is_active", isActive)
+        }.toString()
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                }.orEmpty()
-                conn.disconnect()
+        val requestBody = payload.toRequestBody("application/json".toMediaTypeOrNull())
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .put(requestBody)
+            .build()
 
-                val json = if (body.isNotBlank()) JSONObject(body) else JSONObject()
-                val ok = code in 200..299 && json.optBoolean("success", true)
-
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (ok) {
-                        Toast.makeText(this, "Perubahan paket berhasil disimpan", Toast.LENGTH_SHORT).show()
-                        fetchPackages()
-                    } else {
-                        Toast.makeText(this, parseErrorMessage(body, code), Toast.LENGTH_LONG).show()
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Koneksi gagal: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@PhotographerPackagesActivity, "Koneksi gagal: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
                 }
             }
-        }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+                android.util.Log.d("PhotographerPackages", "PUT package status: $code, body: $bodyStr")
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isSuccessful) {
+                        Toast.makeText(this@PhotographerPackagesActivity, "Perubahan paket berhasil disimpan", Toast.LENGTH_SHORT).show()
+                        fetchPackages()
+                    } else if (code == 401) {
+                        Toast.makeText(
+                            this@PhotographerPackagesActivity,
+                            "Sesi login berakhir (401 Unauthenticated). Silakan login kembali.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        val errorMsg = ApiClient.parseError(bodyStr)
+                        Toast.makeText(this@PhotographerPackagesActivity, "Gagal menyimpan (HTTP $code): $errorMsg", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        })
     }
 
     private fun confirmDeletePackage(item: JSONObject) {
-        val packageId = item.optInt("id_package", item.optInt("id", -1))
-        val name = item.optString("package_name", "paket ini")
+        val packageId = item.optInt("id", item.optInt("id_package", -1))
+        val name = item.optString("title", item.optString("package_name", "paket ini"))
         if (packageId <= 0) {
             Toast.makeText(this, "ID paket tidak valid", Toast.LENGTH_SHORT).show()
             return
@@ -533,47 +511,127 @@ class PhotographerPackagesActivity : AppCompatActivity() {
     }
 
     private fun deletePackageRequest(packageId: Int) {
-        ioExecutor.execute {
-            try {
-                val url = URL("$PACKAGES_URL/$packageId")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "DELETE"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Accept", "application/json")
-                }
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
+            return
+        }
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                }.orEmpty()
-                conn.disconnect()
+        val url = "${ApiClient.BASE_URL}photographer/packages/$packageId"
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .delete()
+            .build()
 
-                val json = if (body.isNotBlank()) JSONObject(body) else JSONObject()
-                val ok = code in 200..299 && json.optBoolean("success", true)
-
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (ok) {
-                        Toast.makeText(this, "Paket berhasil dihapus", Toast.LENGTH_SHORT).show()
-                        fetchPackages()
-                    } else {
-                        Toast.makeText(this, parseErrorMessage(body, code), Toast.LENGTH_LONG).show()
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    Toast.makeText(this, "Koneksi gagal: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@PhotographerPackagesActivity, "Koneksi gagal: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
                 }
             }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+                android.util.Log.d("PhotographerPackages", "DELETE package status: $code, body: $bodyStr")
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isSuccessful) {
+                        Toast.makeText(this@PhotographerPackagesActivity, "Paket berhasil dihapus", Toast.LENGTH_SHORT).show()
+                        fetchPackages()
+                    } else if (code == 401) {
+                        Toast.makeText(
+                            this@PhotographerPackagesActivity,
+                            "Sesi login berakhir (401 Unauthenticated). Silakan login kembali.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        val errorMsg = ApiClient.parseError(bodyStr)
+                        Toast.makeText(this@PhotographerPackagesActivity, "Gagal menghapus (HTTP $code): $errorMsg", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun togglePackageActiveRequest(item: JSONObject, isChecked: Boolean) {
+        val packageId = item.optInt("id", item.optInt("id_package", -1))
+        if (packageId <= 0) return
+
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
+            renderPackages()
+            return
         }
+
+        val url = "${ApiClient.BASE_URL}photographer/packages/$packageId"
+        val title = item.optString("title", item.optString("package_name", "Paket Layanan"))
+        val price = item.optDouble("price", 0.0).toLong()
+        val durationMinutes = item.optInt("duration_minutes", 120).coerceAtLeast(15)
+        val durationHours = item.optDouble("duration_hours", durationMinutes / 60.0)
+        val maxPhotos = item.optInt("max_photos", 30)
+        val rawDesc = item.optString("description", "")
+        val description = if (rawDesc.equals("null", ignoreCase = true)) "" else rawDesc
+
+        val payload = JSONObject().apply {
+            put("title", title)
+            put("package_name", title)
+            put("price", price)
+            put("duration_minutes", durationMinutes)
+            put("duration_hours", durationHours)
+            put("max_photos", maxPhotos)
+            put("description", description)
+            put("is_active", isChecked)
+        }.toString()
+
+        val requestBody = payload.toRequestBody("application/json".toMediaTypeOrNull())
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .put(requestBody)
+            .build()
+
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(
+                        this@PhotographerPackagesActivity,
+                        "Gagal memperbarui status paket: ${e.localizedMessage ?: e.message}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    renderPackages()
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isSuccessful) {
+                        item.put("is_active", isChecked)
+                        renderPackages()
+                    } else {
+                        val msg = if (code == 401) {
+                            "Sesi login berakhir (401 Unauthenticated). Silakan login kembali."
+                        } else {
+                            "Gagal memperbarui status (HTTP $code): ${ApiClient.parseError(bodyStr)}"
+                        }
+                        Toast.makeText(this@PhotographerPackagesActivity, msg, Toast.LENGTH_LONG).show()
+                        renderPackages()
+                    }
+                }
+            }
+        })
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        ioExecutor.shutdown()
+        activeFetchCall?.cancel()
     }
 
     private class PackagesAdapter(
@@ -615,19 +673,29 @@ class PhotographerPackagesActivity : AppCompatActivity() {
                 onDeleteClick: (JSONObject) -> Unit,
                 onToggleActive: (JSONObject, Boolean) -> Unit
             ) {
-                val name = item.optString("package_name", "Paket Layanan")
+                val name = item.optString("title", item.optString("package_name", "Paket Layanan"))
                 val price = item.optDouble("price", 0.0)
-                val durationRaw = item.optString("duration_hours", item.optString("duration", "2")).trim()
-                val durationLabel = if (
-                    durationRaw.endsWith("Jam", ignoreCase = true) ||
-                    durationRaw.equals("Full Day", ignoreCase = true)
-                ) {
-                    durationRaw
-                } else {
-                    val num = durationRaw.toDoubleOrNull()
-                    if (num != null && num % 1.0 == 0.0) "${num.toInt()} Jam" else "$durationRaw Jam"
+                val durationMinutes = item.optInt("duration_minutes", 0)
+                val durationRaw = item.optString("duration_hours", item.optString("duration", "")).trim()
+
+                val durationLabel = when {
+                    durationMinutes > 0 -> {
+                        val hours = durationMinutes / 60
+                        if (hours > 0) "$hours Jam" else "$durationMinutes Menit"
+                    }
+                    durationRaw.isNotBlank() && !durationRaw.equals("null", ignoreCase = true) -> {
+                        if (durationRaw.endsWith("Jam", ignoreCase = true) || durationRaw.equals("Full Day", ignoreCase = true)) {
+                            durationRaw
+                        } else {
+                            val num = durationRaw.toDoubleOrNull()
+                            if (num != null && num % 1.0 == 0.0) "${num.toInt()} Jam" else "$durationRaw Jam"
+                        }
+                    }
+                    else -> "2 Jam"
                 }
-                val desc = item.optString("description", "")
+
+                val rawDesc = item.optString("description", "")
+                val desc = if (rawDesc.equals("null", ignoreCase = true)) "" else rawDesc
 
                 val formatter = NumberFormat.getCurrencyInstance(Locale("id", "ID")).apply {
                     maximumFractionDigits = 0

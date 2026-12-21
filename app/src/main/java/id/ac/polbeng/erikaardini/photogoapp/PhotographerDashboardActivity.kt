@@ -14,13 +14,14 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.materialswitch.MaterialSwitch
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -65,6 +66,8 @@ class PhotographerDashboardActivity : AppCompatActivity() {
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_photographer_dashboard)
+
+        ApiClient.init(applicationContext)
 
         val intentName = intent.getStringExtra("EXTRA_USER_NAME")
         val intentProfileId = intent.getIntExtra("EXTRA_PROFILE_ID", -1)
@@ -153,14 +156,14 @@ class PhotographerDashboardActivity : AppCompatActivity() {
         btnAgendaDetail.setOnClickListener {
             val upcoming = activeUpcomingBookingObj ?: return@setOnClickListener
             val intentDetail = Intent(this, AgendaDetailActivity::class.java).apply {
-                putExtra("EXTRA_BOOKING_ID", upcoming.optInt("id_booking", upcoming.optInt("id", -1)))
-                putExtra("EXTRA_CLIENT_NAME", upcoming.optString("client_name", "Klien"))
-                putExtra("EXTRA_PACKAGE_NAME", upcoming.optString("package_name", "Sesi Pemotretan"))
-                putExtra("EXTRA_BOOKING_DATE", upcoming.optString("booking_date", "-"))
-                putExtra("EXTRA_EVENT_TIME", upcoming.optString("event_time", "-"))
-                putExtra("EXTRA_LOCATION", upcoming.optString("location", "-"))
+                putExtra("EXTRA_BOOKING_ID", extractBookingId(upcoming))
+                putExtra("EXTRA_CLIENT_NAME", extractClientName(upcoming))
+                putExtra("EXTRA_PACKAGE_NAME", extractPackageName(upcoming))
+                putExtra("EXTRA_BOOKING_DATE", extractDate(upcoming).ifBlank { "-" })
+                putExtra("EXTRA_EVENT_TIME", extractTime(upcoming).ifBlank { "-" })
+                putExtra("EXTRA_LOCATION", extractLocation(upcoming).ifBlank { "-" })
                 putExtra("EXTRA_NOTES", upcoming.optString("notes", "Tidak ada catatan khusus"))
-                putExtra("EXTRA_TOTAL_PRICE", upcoming.optDouble("total_price", 0.0))
+                putExtra("EXTRA_TOTAL_PRICE", extractPrice(upcoming))
                 putExtra("EXTRA_STATUS", upcoming.optString("status", "confirmed"))
             }
             startActivityNoAnim(intentDetail)
@@ -220,11 +223,11 @@ class PhotographerDashboardActivity : AppCompatActivity() {
     }
 
     private fun showAcceptedBookingDialog(booking: JSONObject) {
-        val clientName = booking.optString("client_name", "Klien")
-        val packageName = booking.optString("package_name", "Sesi Foto")
-        val date = booking.optString("booking_date", "")
-        val time = booking.optString("event_time", "")
-        val priceText = formatRupiah(booking.optDouble("total_price", 0.0))
+        val clientName = extractClientName(booking)
+        val packageName = extractPackageName(booking)
+        val date = extractDate(booking)
+        val time = extractTime(booking)
+        val priceText = formatRupiah(extractPrice(booking))
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -277,10 +280,10 @@ class PhotographerDashboardActivity : AppCompatActivity() {
     }
 
     private fun showRejectBookingDialog(bookingId: Int, booking: JSONObject) {
-        val clientName = booking.optString("client_name", "Klien")
-        val packageName = booking.optString("package_name", "Sesi Foto")
-        val date = booking.optString("booking_date", "")
-        val time = booking.optString("event_time", "")
+        val clientName = extractClientName(booking)
+        val packageName = extractPackageName(booking)
+        val date = extractDate(booking)
+        val time = extractTime(booking)
 
         val reasons = arrayOf(
             "Jadwal sudah penuh",
@@ -354,40 +357,50 @@ class PhotographerDashboardActivity : AppCompatActivity() {
     }
 
     private fun fetchDashboardData() {
-        ioExecutor.execute {
-            try {
-                val url = URL("$BASE_URL/photographer/dashboard?profile_id=$profileId&id_profile=$profileId")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Accept", "application/json")
-                }
+        val url = "${ApiClient.BASE_URL}photographer/dashboard"
+        val request = ApiClient.authenticatedRequestBuilder(this, url)
+            .get()
+            .build()
 
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = readStream(stream)
-                conn.disconnect()
-
-                val json = JSONObject(body)
-                if (code in 200..299 && json.optBoolean("success", false)) {
-                    runOnUiThread {
-                        renderDashboard(json)
-                    }
-                } else {
-                    val msg = json.optString("message", "Gagal memuat dashboard (HTTP $code)")
-                    runOnUiThread {
-                        applyEmptyDashboardState()
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            } catch (e: Exception) {
+        ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     applyEmptyDashboardState()
-                    Toast.makeText(this, "Koneksi API gagal: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@PhotographerDashboardActivity, "Koneksi API gagal: ${e.localizedMessage ?: e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
-        }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val isSuccessful = response.isSuccessful
+                val bodyStr = response.use { it.body?.string().orEmpty() }
+                android.util.Log.d("PhotographerDashboard", "GET dashboard status: $code, body: $bodyStr")
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (!isSuccessful) {
+                        applyEmptyDashboardState()
+                        val msg = if (code == 401) {
+                            "Sesi login berakhir (401 Unauthenticated). Silakan login kembali."
+                        } else {
+                            ApiClient.parseError(bodyStr)
+                        }
+                        Toast.makeText(this@PhotographerDashboardActivity, msg, Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+
+                    try {
+                        val root = JSONObject(bodyStr)
+                        val payload = root.optJSONObject("data") ?: root
+                        renderDashboard(payload)
+                    } catch (_: Exception) {
+                        applyEmptyDashboardState()
+                        Toast.makeText(this@PhotographerDashboardActivity, "Gagal memproses data dashboard", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        })
     }
 
     private fun updateBookingStatus(
@@ -416,33 +429,25 @@ class PhotographerDashboardActivity : AppCompatActivity() {
 
             for (endpoint in endpoints) {
                 try {
-                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "PATCH"
-                        doOutput = true
-                        connectTimeout = 8000
-                        readTimeout = 8000
-                        setRequestProperty("Content-Type", "application/json")
-                        setRequestProperty("Accept", "application/json")
+                    val requestBody = payload.toRequestBody("application/json".toMediaTypeOrNull())
+                    val request = ApiClient.authenticatedRequestBuilder(this, endpoint)
+                        .patch(requestBody)
+                        .build()
+
+                    ApiClient.okHttpClient.newCall(request).execute().use { response ->
+                        val code = response.code
+                        val body = response.body?.string().orEmpty()
+                        lastCode = code
+                        lastMsg = ApiClient.parseError(body)
+
+                        if (response.isSuccessful) {
+                            success = true
+                        } else if (code != 404) {
+                            return@use
+                        }
                     }
 
-                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                        writer.write(payload)
-                        writer.flush()
-                    }
-
-                    val code = conn.responseCode
-                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                    val body = readStream(stream)
-                    conn.disconnect()
-
-                    lastCode = code
-                    val json = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
-                    lastMsg = json.optString("message", "")
-
-                    if (code in 200..299 && (json.optBoolean("success", false) || json.length() > 0)) {
-                        success = true
-                        break
-                    } else if (code != 404) {
+                    if (success || lastCode != 404) {
                         break
                     }
                 } catch (e: Exception) {
@@ -451,10 +456,17 @@ class PhotographerDashboardActivity : AppCompatActivity() {
             }
 
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (success) {
                     onSuccess()
                 } else {
-                    val msg = if (lastMsg.isNotBlank()) lastMsg else "Gagal memperbarui status (HTTP $lastCode)"
+                    val msg = if (lastCode == 401) {
+                        "Sesi login berakhir (401 Unauthenticated). Silakan login kembali."
+                    } else if (lastMsg.isNotBlank()) {
+                        lastMsg
+                    } else {
+                        "Gagal memperbarui status (HTTP $lastCode)"
+                    }
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -482,7 +494,6 @@ class PhotographerDashboardActivity : AppCompatActivity() {
             upcomingArray.optJSONObject(i)?.let { upcomingList.add(it) }
         }
 
-        // Metrics Revenue & Balance
         if (rawRevenue > 0.0) {
             tvRevenue.text = formatRupiah(rawRevenue)
             tvRevenueDelta.text = "Total pendapatan"
@@ -514,22 +525,21 @@ class PhotographerDashboardActivity : AppCompatActivity() {
             tvRatingCount.text = "$rawReviewCount ulasan"
         }
 
-        // Card New Request (Permintaan Booking Baru)
         val firstPending = pendingList.firstOrNull()
         if (firstPending != null) {
-            val bookingId = firstPending.optInt("id_booking", firstPending.optInt("id", firstPending.optInt("id_order", -1)))
+            val bookingId = extractBookingId(firstPending)
             activePendingBookingId = if (bookingId > 0) bookingId else null
             activePendingBookingObj = firstPending
 
-            val clientName = firstPending.optString("client_name", firstPending.optString("user_name", "Klien"))
-            val packageName = firstPending.optString("package_name", firstPending.optString("category", "Sesi Foto"))
-            val date = firstPending.optString("booking_date", firstPending.optString("event_date", ""))
-            val time = firstPending.optString("event_time", firstPending.optString("time_slot", ""))
-            val priceVal = firstPending.optDouble("total_price", firstPending.optDouble("price", 0.0))
+            val clientName = extractClientName(firstPending)
+            val packageName = extractPackageName(firstPending)
+            val date = extractDate(firstPending)
+            val time = extractTime(firstPending)
+            val priceVal = extractPrice(firstPending)
 
             tvRequestTitle.text = clientName
             tvRequestSubtitle.text = "$packageName • $date $time".trim()
-            tvRequestPrice.text = if (priceVal > 0) formatRupiah(priceVal) else "Rp 350.000"
+            tvRequestPrice.text = if (priceVal > 0.0) formatRupiah(priceVal) else "Rp 350.000"
 
             cardNewRequest.visibility = View.VISIBLE
             tvEmptyRequest.visibility = View.GONE
@@ -540,16 +550,15 @@ class PhotographerDashboardActivity : AppCompatActivity() {
             tvEmptyRequest.visibility = View.VISIBLE
         }
 
-        // Card Upcoming Session (Agenda Pemotretan Mendatang)
         val firstUpcoming = upcomingList.firstOrNull()
         if (firstUpcoming != null) {
             activeUpcomingBookingObj = firstUpcoming
 
-            val clientName = firstUpcoming.optString("client_name", firstUpcoming.optString("user_name", "Klien"))
-            val packageName = firstUpcoming.optString("package_name", firstUpcoming.optString("category", "Sesi Foto"))
-            val date = firstUpcoming.optString("booking_date", firstUpcoming.optString("event_date", ""))
-            val time = firstUpcoming.optString("event_time", firstUpcoming.optString("time_slot", ""))
-            val location = firstUpcoming.optString("location", "")
+            val clientName = extractClientName(firstUpcoming)
+            val packageName = extractPackageName(firstUpcoming)
+            val date = extractDate(firstUpcoming)
+            val time = extractTime(firstUpcoming)
+            val location = extractLocation(firstUpcoming)
 
             tvUpcomingTime.text = time.ifBlank { "-" }
             tvUpcomingRelativeTime.text = date
@@ -564,6 +573,56 @@ class PhotographerDashboardActivity : AppCompatActivity() {
             cardUpcomingSession.visibility = View.GONE
             tvEmptyUpcoming.visibility = View.VISIBLE
         }
+    }
+
+    private fun extractBookingId(item: JSONObject): Int {
+        val candidates = listOf("booking_id", "id_booking", "id", "id_order")
+        for (key in candidates) {
+            val v = item.optInt(key, -1)
+            if (v > 0) return v
+        }
+        return -1
+    }
+
+    private fun extractClientName(item: JSONObject): String {
+        val direct = item.optString("client_name", item.optString("user_name", "")).trim()
+        if (direct.isNotEmpty()) return direct
+        val clientObj = item.optJSONObject("client") ?: item.optJSONObject("user")
+        return clientObj?.optString("name", "")?.trim()?.takeIf { it.isNotEmpty() } ?: "Klien"
+    }
+
+    private fun extractPackageName(item: JSONObject): String {
+        val direct = item.optString("package_name", item.optString("category", "")).trim()
+        if (direct.isNotEmpty()) return direct
+        val pkgObj = item.optJSONObject("package")
+        return pkgObj?.optString("title", "")?.trim()?.takeIf { it.isNotEmpty() } ?: "Sesi Foto"
+    }
+
+    private fun extractDate(item: JSONObject): String {
+        val direct = item.optString("booking_date", item.optString("event_date", "")).trim()
+        if (direct.isNotEmpty()) return direct
+        val scheduled = item.optString("scheduled_at", "").trim()
+        return scheduled.substringBefore(" ").trim()
+    }
+
+    private fun extractTime(item: JSONObject): String {
+        val direct = item.optString("event_time", item.optString("time_slot", "")).trim()
+        if (direct.isNotEmpty()) return direct
+        val scheduled = item.optString("scheduled_at", "").trim()
+        return if (scheduled.contains(" ")) scheduled.substringAfter(" ").take(5) else ""
+    }
+
+    private fun extractLocation(item: JSONObject): String {
+        return item.optString("location", item.optString("location_address", "")).trim()
+    }
+
+    private fun extractPrice(item: JSONObject): Double {
+        val keys = listOf("total_price", "total_amount", "price", "amount")
+        for (key in keys) {
+            val v = item.optDouble(key, 0.0)
+            if (v > 0.0) return v
+        }
+        return 0.0
     }
 
     private fun applyEmptyDashboardState() {
@@ -597,13 +656,6 @@ class PhotographerDashboardActivity : AppCompatActivity() {
         val formatter = NumberFormat.getCurrencyInstance(Locale("id", "ID"))
         formatter.maximumFractionDigits = 0
         return formatter.format(amount)
-    }
-
-    private fun readStream(stream: java.io.InputStream?): String {
-        if (stream == null) return ""
-        return BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-            reader.readText()
-        }
     }
 
     override fun onDestroy() {

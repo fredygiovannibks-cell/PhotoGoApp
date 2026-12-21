@@ -14,25 +14,24 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import com.google.android.material.button.MaterialButton
-import org.json.JSONObject
-import java.io.BufferedReader
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.Executors
 
 class AddPortfolioActivity : AppCompatActivity() {
-
-    companion object {
-        private val BASE_API_URL = ApiClient.BASE_URL.removeSuffix("/")
-        private val PORTFOLIOS_URL = "$BASE_API_URL/photographer/portfolios"
-        private val PHOTOGRAPHERS_URL = "$BASE_API_URL/photographers"
-    }
 
     private var profileId: Int = -1
     private var userName: String = "Fotografer"
@@ -63,6 +62,8 @@ class AddPortfolioActivity : AppCompatActivity() {
         AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_add_portfolio)
+
+        ApiClient.init(applicationContext)
 
         val intentProfileId = intent.getIntExtra("EXTRA_PROFILE_ID", -1)
         val intentUserName = intent.getStringExtra("EXTRA_USER_NAME")
@@ -114,12 +115,12 @@ class AddPortfolioActivity : AppCompatActivity() {
     }
 
     private fun validateAndSubmit() {
-        val validProfileId = SessionManager.getProfileId(this, profileId)
-        if (validProfileId <= 0) {
-            Toast.makeText(this, "Sesi profil fotografer tidak ditemukan", Toast.LENGTH_LONG).show()
+        val token = SessionManager.getAuthToken(this)
+        if (token.isNullOrBlank()) {
+            Toast.makeText(this, "Sesi login tidak ditemukan. Silakan login kembali.", Toast.LENGTH_LONG).show()
             return
         }
-        profileId = validProfileId
+        profileId = SessionManager.getProfileId(this, profileId)
 
         val title = etTitle.text.toString().trim()
         val category = spCategory.selectedItem?.toString().orEmpty()
@@ -142,204 +143,140 @@ class AddPortfolioActivity : AppCompatActivity() {
         }
 
         btnSave.isEnabled = false
-        btnSave.text = "Menyimpan..."
-        uploadPortfolioRequest(profileId, title, category, description, uri, isRetry = false)
+        btnSave.text = "Mengompres & Mengunggah..."
+        uploadPortfolioRequest(title, category, description, uri)
     }
 
-    private fun fetchRealPhotographerProfileId(): Int? {
+    private fun compressAndResizeImage(uri: Uri, maxDimension: Int = 1280, maxQuality: Int = 80): ByteArray? {
         return try {
-            val url = URL(PHOTOGRAPHERS_URL)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json")
+            val inputStream = contentResolver.openInputStream(uri) ?: return null
+            val options = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.let {
-                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-            }.orEmpty()
-            conn.disconnect()
+            BitmapFactory.decodeStream(inputStream, null, options)
+            inputStream.close()
 
-            if (code !in 200..299 || body.isBlank()) return null
-            val root = JSONObject(body)
-            val arr = root.optJSONArray("data") ?: return null
+            val originalWidth = options.outWidth
+            val originalHeight = options.outHeight
+            if (originalWidth <= 0 || originalHeight <= 0) return null
 
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val idProf = item.optInt("id_profile", -1)
-                val name = item.optString("name", "").trim()
-                if (idProf > 0 && name.equals(userName.trim(), ignoreCase = true)) {
-                    return idProf
+            var sampleSize = 1
+            while (originalWidth / sampleSize > maxDimension || originalHeight / sampleSize > maxDimension) {
+                sampleSize *= 2
+            }
+
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            val is2 = contentResolver.openInputStream(uri) ?: return null
+            val bitmap = BitmapFactory.decodeStream(is2, null, decodeOptions) ?: return null
+            is2.close()
+
+            val width = bitmap.width
+            val height = bitmap.height
+            val scale = minOf(maxDimension.toFloat() / width, maxDimension.toFloat() / height, 1.0f)
+
+            val scaledBitmap = if (scale < 1.0f) {
+                Bitmap.createScaledBitmap(bitmap, (width * scale).toInt(), (height * scale).toInt(), true).also {
+                    if (it != bitmap) bitmap.recycle()
                 }
+            } else {
+                bitmap
             }
+
+            val outputStream = ByteArrayOutputStream()
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, maxQuality, outputStream)
+            scaledBitmap.recycle()
+            outputStream.toByteArray()
+        } catch (e: Exception) {
+            android.util.Log.e("AddPortfolio", "Gagal mengompres gambar: ${e.message}", e)
             null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseValidationError(body: String, code: Int): String {
-        if (body.isBlank()) return "Gagal menyimpan portofolio ($code)"
-        return try {
-            val json = JSONObject(body)
-            val errors = json.optJSONObject("errors")
-            if (errors != null) {
-                val messages = mutableListOf<String>()
-                val keys = errors.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val arr = errors.optJSONArray(k)
-                    if (arr != null && arr.length() > 0) {
-                        messages.add(arr.optString(0))
-                    }
-                }
-                if (messages.isNotEmpty()) {
-                    return messages.joinToString(" | ")
-                }
-            }
-            json.optString("message", "").ifBlank { "Gagal menyimpan portofolio ($code)" }
-        } catch (_: Exception) {
-            "Gagal menyimpan portofolio ($code)"
         }
     }
 
     private fun uploadPortfolioRequest(
-        targetProfileId: Int,
         title: String,
         category: String,
         description: String,
-        imageUri: Uri,
-        isRetry: Boolean
+        imageUri: Uri
     ) {
         ioExecutor.execute {
-            try {
-                val boundary = "----PhotoGoPortfolio${System.currentTimeMillis()}"
-                val lineEnd = "\r\n"
-                val twoHyphens = "--"
+            val uploadBytes = compressAndResizeImage(imageUri, maxDimension = 1280, maxQuality = 80)
+                ?: contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
 
-                val originalBytes = contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("File gambar tidak dapat dibaca")
-
-                val decodedBitmap = BitmapFactory.decodeByteArray(
-                    originalBytes,
-                    0,
-                    originalBytes.size
-                )
-                val uploadBytes: ByteArray
-                val mimeType: String
-                val fileName: String
-
-                if (decodedBitmap != null) {
-                    val outStream = ByteArrayOutputStream()
-                    decodedBitmap.compress(Bitmap.CompressFormat.JPEG, 85, outStream)
-                    decodedBitmap.recycle()
-                    uploadBytes = outStream.toByteArray()
-                    mimeType = "image/jpeg"
-                    fileName = "portfolio_${System.currentTimeMillis()}.jpg"
-                } else {
-                    uploadBytes = originalBytes
-                    mimeType = contentResolver.getType(imageUri) ?: "image/jpeg"
-                    fileName = "portfolio_${System.currentTimeMillis()}.jpg"
+            if (uploadBytes == null || uploadBytes.isEmpty()) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnSave.isEnabled = true
+                    btnSave.text = "Simpan Portofolio"
+                    Toast.makeText(this, "Gagal membaca file foto", Toast.LENGTH_SHORT).show()
                 }
+                return@execute
+            }
 
-                if (uploadBytes.size > 5 * 1024 * 1024) {
+            val requestBodyBuilder = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("title", title)
+                .addFormDataPart("category", category)
+                .addFormDataPart("description", description)
+
+            val imageRequestBody = uploadBytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
+            requestBodyBuilder.addFormDataPart("image", "portfolio_${System.currentTimeMillis()}.jpg", imageRequestBody)
+
+            val url = "${ApiClient.BASE_URL}photographer/portfolios"
+            val request = ApiClient.authenticatedRequestBuilder(this, url)
+                .post(requestBodyBuilder.build())
+                .build()
+
+            ApiClient.okHttpClient.newCall(request).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    val errorDetail = when (e) {
+                        is SocketTimeoutException -> "Koneksi waktu habis (timeout 60 detik). Silakan periksa jaringan dan coba lagi."
+                        is UnknownHostException -> "Server tidak ditemukan. Pastikan IP backend (${ApiClient.BASE_HOST}) aktif dan perangkat terhubung."
+                        else -> "Gagal upload: ${e.localizedMessage ?: e.message}"
+                    }
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         btnSave.isEnabled = true
                         btnSave.text = "Simpan Portofolio"
-                        Toast.makeText(this, "Ukuran foto maksimal 5 MB", Toast.LENGTH_LONG).show()
-                    }
-                    return@execute
-                }
-
-                val url = URL(PORTFOLIOS_URL)
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 15000
-                    readTimeout = 15000
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                }
-
-                DataOutputStream(conn.outputStream).use { out ->
-                    fun writeField(name: String, value: String) {
-                        out.writeBytes("$twoHyphens$boundary$lineEnd")
-                        out.writeBytes("Content-Disposition: form-data; name=\"$name\"$lineEnd$lineEnd")
-                        out.write(value.toByteArray(Charsets.UTF_8))
-                        out.writeBytes(lineEnd)
-                    }
-
-                    writeField("id_profile", targetProfileId.toString())
-                    writeField("title", title)
-                    writeField("category", category)
-                    writeField("description", description)
-
-                    out.writeBytes("$twoHyphens$boundary$lineEnd")
-                    out.writeBytes(
-                        "Content-Disposition: form-data; name=\"image\"; filename=\"$fileName\"$lineEnd"
-                    )
-                    out.writeBytes("Content-Type: $mimeType$lineEnd$lineEnd")
-                    out.write(uploadBytes)
-                    out.writeBytes(lineEnd)
-                    out.writeBytes("$twoHyphens$boundary$twoHyphens$lineEnd")
-                    out.flush()
-                }
-
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                }.orEmpty()
-                conn.disconnect()
-
-                val json = if (body.isNotBlank()) JSONObject(body) else JSONObject()
-                val ok = code in 200..299 && json.optBoolean("success", true)
-
-                if (!ok && code == 422 && !isRetry && body.contains("id profile", ignoreCase = true)) {
-                    val syncedId = fetchRealPhotographerProfileId()
-                    if (syncedId != null && syncedId > 0 && syncedId != targetProfileId) {
-                        profileId = syncedId
-                        SessionManager.savePhotographerSession(this, profileId, userName)
-                        uploadPortfolioRequest(
-                            targetProfileId = syncedId,
-                            title = title,
-                            category = category,
-                            description = description,
-                            imageUri = imageUri,
-                            isRetry = true
-                        )
-                        return@execute
+                        AlertDialog.Builder(this@AddPortfolioActivity)
+                            .setTitle("Gagal Mengunggah Portofolio")
+                            .setMessage(errorDetail)
+                            .setPositiveButton("Tutup", null)
+                            .show()
                     }
                 }
 
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    btnSave.isEnabled = true
-                    btnSave.text = "Simpan Portofolio"
+                override fun onResponse(call: Call, response: Response) {
+                    val code = response.code
+                    val isSuccessful = response.isSuccessful
+                    val bodyStr = response.use { it.body?.string().orEmpty() }
+                    android.util.Log.d("AddPortfolio", "Upload status: $code, body: $bodyStr")
 
-                    if (ok) {
-                        Toast.makeText(this, "Portofolio berhasil ditambahkan", Toast.LENGTH_SHORT).show()
-                        setResult(Activity.RESULT_OK)
-                        finish()
-                    } else {
-                        Toast.makeText(this, parseValidationError(body, code), Toast.LENGTH_LONG).show()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        btnSave.isEnabled = true
+                        btnSave.text = "Simpan Portofolio"
+
+                        if (isSuccessful) {
+                            Toast.makeText(this@AddPortfolioActivity, "Portofolio berhasil ditambahkan!", Toast.LENGTH_SHORT).show()
+                            setResult(Activity.RESULT_OK)
+                            finish()
+                        } else {
+                            val errorMsg = if (code == 401) {
+                                "Sesi login tidak valid atau telah berakhir (401 Unauthenticated). Silakan login kembali."
+                            } else {
+                                ApiClient.parseError(bodyStr)
+                            }
+                            AlertDialog.Builder(this@AddPortfolioActivity)
+                                .setTitle("Gagal Upload (HTTP $code)")
+                                .setMessage(errorMsg)
+                                .setPositiveButton("Tutup", null)
+                                .show()
+                        }
                     }
                 }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    btnSave.isEnabled = true
-                    btnSave.text = "Simpan Portofolio"
-                    Toast.makeText(
-                        this,
-                        "Gagal upload: ${e.localizedMessage}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+            })
         }
     }
 

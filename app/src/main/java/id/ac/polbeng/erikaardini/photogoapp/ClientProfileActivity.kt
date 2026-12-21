@@ -213,8 +213,7 @@ class ClientProfileActivity : AppCompatActivity() {
             .setTitle("Konfirmasi Keluar")
             .setMessage("Apakah Anda yakin ingin keluar dari akun $clientName?")
             .setPositiveButton("Ya, Keluar") { _, _ ->
-                val prefs = getSharedPreferences("photogo_prefs", MODE_PRIVATE)
-                prefs.edit().clear().apply()
+                SessionManager.clearSession(this)
 
                 Toast.makeText(this, "Berhasil keluar dari akun.", Toast.LENGTH_SHORT).show()
 

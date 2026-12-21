@@ -132,8 +132,8 @@
                         app:boxCornerRadiusBottomStart="12dp"
                         app:boxCornerRadiusTopEnd="12dp"
                         app:boxCornerRadiusTopStart="12dp"
-                        app:boxStrokeWidth="1dp"
                         app:boxStrokeColor="#E2E8F0"
+                        app:boxStrokeWidth="1dp"
                         app:hintEnabled="false">
 
                         <com.google.android.material.textfield.TextInputEditText
@@ -166,8 +166,8 @@
                         app:boxCornerRadiusBottomStart="12dp"
                         app:boxCornerRadiusTopEnd="12dp"
                         app:boxCornerRadiusTopStart="12dp"
-                        app:boxStrokeWidth="1dp"
                         app:boxStrokeColor="#E2E8F0"
+                        app:boxStrokeWidth="1dp"
                         app:hintEnabled="false">
 
                         <com.google.android.material.textfield.TextInputEditText
@@ -216,8 +216,8 @@
                     app:boxCornerRadiusBottomStart="12dp"
                     app:boxCornerRadiusTopEnd="12dp"
                     app:boxCornerRadiusTopStart="12dp"
-                    app:boxStrokeWidth="1dp"
                     app:boxStrokeColor="#E2E8F0"
+                    app:boxStrokeWidth="1dp"
                     app:hintEnabled="false">
 
                     <com.google.android.material.textfield.TextInputEditText
@@ -267,8 +267,8 @@
                     app:boxCornerRadiusBottomStart="12dp"
                     app:boxCornerRadiusTopEnd="12dp"
                     app:boxCornerRadiusTopStart="12dp"
-                    app:boxStrokeWidth="1dp"
                     app:boxStrokeColor="#E2E8F0"
+                    app:boxStrokeWidth="1dp"
                     app:endIconMode="password_toggle"
                     app:hintEnabled="false">
 
@@ -288,6 +288,7 @@
                     android:id="@+id/btnSubmitAuth"
                     android:layout_width="match_parent"
                     android:layout_height="48dp"
+                    android:layout_marginBottom="16dp"
                     android:text="Masuk Sekarang  →"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
@@ -295,52 +296,6 @@
                     android:textStyle="bold"
                     app:backgroundTint="#1E3A8A"
                     app:cornerRadius="24dp" />
-
-                <!-- Pembatas atau masuk dengan -->
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:layout_marginBottom="10dp"
-                    android:text="atau masuk dengan"
-                    android:textColor="#6B7280"
-                    android:textSize="12sp" />
-
-                <!-- Tombol Sosial Google & Apple -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="20dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnGoogle"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:text="G  Google"
-                        android:textAllCaps="false"
-                        android:textColor="#111827"
-                        android:textSize="13sp"
-                        app:cornerRadius="22dp"
-                        app:strokeColor="#E5E7EB" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnApple"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="  Apple"
-                        android:textAllCaps="false"
-                        android:textColor="#111827"
-                        android:textSize="13sp"
-                        app:cornerRadius="22dp"
-                        app:strokeColor="#E5E7EB" />
-                </LinearLayout>
 
                 <!-- Header Pilihan Registrasi Akun Baru -->
                 <LinearLayout

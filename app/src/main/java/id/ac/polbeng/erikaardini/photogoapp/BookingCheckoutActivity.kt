@@ -26,16 +26,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.textfield.TextInputEditText
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -150,7 +147,6 @@ class BookingCheckoutActivity : AppCompatActivity() {
         setupInteractions()
         calculateTotal()
 
-        // Auto fetch location if permission is already granted
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
             fetchDeviceGpsLocation()
         }
@@ -167,10 +163,27 @@ class BookingCheckoutActivity : AppCompatActivity() {
         pricePerHour = intent.getLongExtra("price_per_hour", 350000L)
         if (pricePerHour <= 0L) pricePerHour = 350000L
 
+        val hasExplicitPackageId = intent.hasExtra("id_package") || intent.hasExtra("package_id")
         packageId = intent.getIntExtra("id_package", intent.getIntExtra("package_id", 1))
-        packageName = intent.getStringExtra("package_name")
-        packagePrice = intent.getLongExtra("package_price", -1L)
-        packageDuration = intent.getStringExtra("package_duration")
+        if (!hasExplicitPackageId && photographerId == 3) {
+            packageId = 2
+            if (packageName.isNullOrBlank()) {
+                packageName = "Wisuda Silver"
+            }
+            if (packagePrice <= 0L) {
+                packagePrice = 600000L
+            }
+            if (packageDuration.isNullOrBlank()) {
+                packageDuration = "Durasi 180 Menit • Maksimal 30 Foto"
+            }
+        }
+
+        packageName = intent.getStringExtra("package_name") ?: packageName
+        val extraPrice = intent.getLongExtra("package_price", -1L)
+        if (extraPrice > 0L) {
+            packagePrice = extraPrice
+        }
+        packageDuration = intent.getStringExtra("package_duration") ?: packageDuration
         avatarUrl = intent.getStringExtra("avatar")
     }
 
@@ -325,7 +338,7 @@ class BookingCheckoutActivity : AppCompatActivity() {
         val webSettings = webViewMap.settings
         webSettings.javaScriptEnabled = true
         webSettings.domStorageEnabled = true
-        webSettings.userAgentString = "PhotoGoApp/1.0 (${packageName}; Android)"
+        webSettings.userAgentString = "PhotoGoApp/1.0 (${applicationContext.packageName}; Android)"
         webViewMap.addJavascriptInterface(AndroidMapBridge(), "AndroidMapBridge")
 
         val htmlContent = """
@@ -336,7 +349,7 @@ class BookingCheckoutActivity : AppCompatActivity() {
             <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
             <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
             <style>
-              html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; background: #F8FAFC; }
+              html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; background: #EFF6FF; }
               .leaflet-control-attribution { display: none !important; }
             </style>
             </head>
@@ -345,15 +358,14 @@ class BookingCheckoutActivity : AppCompatActivity() {
             <script>
               var defaultLat = $currentLat;
               var defaultLng = $currentLng;
-              var map = L.map('map', { zoomControl: false }).setView([defaultLat, defaultLng], 14);
+              var map = L.map('map', { zoomControl: false }).setView([defaultLat, defaultLng], 15);
 
-              var cartoTile = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-                  maxZoom: 19,
-                  subdomains: 'abcd'
+              var osmTile = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                  maxZoom: 19
               }).addTo(map);
 
-              cartoTile.on('tileerror', function() {
-                  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+              osmTile.on('tileerror', function() {
+                  L.tileLayer('https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
               });
 
               var marker = L.marker([defaultLat, defaultLng], { draggable: true }).addTo(map);
@@ -361,7 +373,7 @@ class BookingCheckoutActivity : AppCompatActivity() {
               function setMapPosition(lat, lng) {
                   var newLatLng = new L.LatLng(lat, lng);
                   marker.setLatLng(newLatLng);
-                  map.setView(newLatLng, 15);
+                  map.setView(newLatLng, 16);
               }
 
               marker.on('dragend', function(e) {
@@ -384,7 +396,7 @@ class BookingCheckoutActivity : AppCompatActivity() {
             </html>
         """.trimIndent()
 
-        webViewMap.loadDataWithBaseURL("https://openstreetmap.org", htmlContent, "text/html", "UTF-8", null)
+        webViewMap.loadDataWithBaseURL("https://tile.openstreetmap.org", htmlContent, "text/html", "UTF-8", null)
 
         btnOpenExternalMap.setOnClickListener {
             val uri = Uri.parse("geo:$currentLat,$currentLng?q=$currentLat,$currentLng(Titik+Lokasi+Pemotretan)")
@@ -399,20 +411,16 @@ class BookingCheckoutActivity : AppCompatActivity() {
     }
 
     private fun setupInteractions() {
-        // Time Slot Clicks
         cardSlotPagi.setOnClickListener { selectTimeSlot("09:00 - 11:00") }
         cardSlotSiang.setOnClickListener { selectTimeSlot("13:00 - 15:00") }
         cardSlotSunset.setOnClickListener { selectTimeSlot("16:00 - 18:00") }
 
-        // GPS Auto Location Click
         btnCheckoutGps.setOnClickListener { checkLocationPermissionAndFetch() }
 
-        // Payment Method Clicks
         cardPayQris.setOnClickListener { selectPaymentMethod("QRIS Instant") }
         cardPayVa.setOnClickListener { selectPaymentMethod("Virtual Account Bank") }
         cardPayEwallet.setOnClickListener { selectPaymentMethod("Dompet Digital") }
 
-        // Confirm & Pay Button
         btnConfirmAndPay.setOnClickListener {
             handleConfirmBooking()
         }
@@ -559,8 +567,7 @@ class BookingCheckoutActivity : AppCompatActivity() {
                 if (location == null && isNetworkEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                     location = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
                 }
-            } catch (e: Exception) {
-                // Ignore fallback exception
+            } catch (_: Exception) {
             }
 
             if (location != null) {
@@ -587,13 +594,20 @@ class BookingCheckoutActivity : AppCompatActivity() {
 
             val fullAddress = if (!addresses.isNullOrEmpty()) {
                 val addr = addresses[0]
-                val line0 = addr.getAddressLine(0)
-                if (!line0.isNullOrBlank()) {
-                    line0
+                val line0 = addr.getAddressLine(0).orEmpty()
+                val cleanedLine0 = line0
+                    .replace(Regex("^[A-Z0-9]{4,6}\\+[A-Z0-9]{2,4},?\\s*"), "")
+                    .trim()
+
+                if (cleanedLine0.isNotBlank()) {
+                    cleanedLine0
                 } else {
-                    val subLocality = addr.subLocality ?: addr.locality.orEmpty()
-                    val city = addr.subAdminArea ?: addr.adminArea.orEmpty()
-                    "$subLocality, $city"
+                    val parts = listOfNotNull(
+                        addr.thoroughfare?.takeIf { it.isNotBlank() },
+                        addr.subLocality?.takeIf { it.isNotBlank() },
+                        (addr.locality ?: addr.subAdminArea)?.takeIf { it.isNotBlank() }
+                    )
+                    if (parts.isNotEmpty()) parts.joinToString(", ") else "Lokasi GPS ($lat, $lng)"
                 }
             } else {
                 "Lokasi GPS ($lat, $lng)"
@@ -605,7 +619,7 @@ class BookingCheckoutActivity : AppCompatActivity() {
                 etLocation.setText(fullAddress)
                 Toast.makeText(this, "📍 Alamat lokasi diperbarui!", Toast.LENGTH_SHORT).show()
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             runOnUiThread {
                 pbLocationLoading.visibility = View.GONE
                 btnCheckoutGps.isEnabled = true
@@ -630,120 +644,75 @@ class BookingCheckoutActivity : AppCompatActivity() {
         btnConfirmAndPay.text = ""
         pbLoadingCheckout.visibility = View.VISIBLE
 
-        val randomOrderNum = (1000..9999).random()
-        val generatedOrderCode = "#PG-$randomOrderNum"
+        val startTime = selectedTimeSlot.split("-").firstOrNull()?.trim() ?: "13:00"
+        val scheduledAtString = "$selectedIsoDate $startTime:00"
 
-        val newOrderJson = JSONObject().apply {
-            put("id", randomOrderNum)
-            put("orderCode", generatedOrderCode)
-            put("order_code", generatedOrderCode)
-            put("photographerId", photographerId)
-            put("id_profile", photographerId)
-            put("photographerName", photographerName)
-            put("photographerAvatar", avatarUrl)
-            put("category", packageName ?: "Wisuda & Portrait Specialist")
-            put("eventDate", selectedIsoDate)
-            put("timeSlot", selectedTimeSlot)
-            put("location", location)
-            put("notes", notes)
-            put("paymentMethod", selectedPaymentMethod)
-            put("totalPrice", currentTotal)
-            put("status", "Menunggu")
-        }
+        val pProfileId = if (photographerId > 0) photographerId else 1
+        val pPackageId = if (packageId > 0) packageId else if (pProfileId == 3) 2 else 1
 
-        ioExecutor.execute {
-            val payload = JSONObject().apply {
-                if (packageId > 0) {
-                    put("id_package", packageId)
-                    put("package_id", packageId)
-                }
-                if (photographerId > 0) {
-                    put("id_profile", photographerId)
-                    put("profile_id", photographerId)
-                }
-                if (clientUserId > 0) {
-                    put("id_user", clientUserId)
-                    put("user_id", clientUserId)
-                    put("client_id", clientUserId)
-                }
-                put("order_code", generatedOrderCode)
-                put("client_name", clientName)
-                put("booking_date", selectedIsoDate)
-                put("event_date", selectedIsoDate)
-                put("event_time", selectedTimeSlot)
-                put("time_slot", selectedTimeSlot)
-                put("booking_slot", selectedTimeSlot)
-                put("location", location)
-                put("notes", notes)
-                put("payment_method", selectedPaymentMethod)
-                put("total_price", currentTotal)
-                put("price", currentTotal)
-                put("status", "pending")
-                put("latitude", currentLat)
-                put("longitude", currentLng)
-            }.toString()
+        val request = CreateBookingRequest(
+            photographerProfileId = pProfileId,
+            packageId = pPackageId,
+            scheduledAt = scheduledAtString,
+            locationAddress = location
+        )
 
-            val baseUrl = ApiClient.BASE_HOST
-            val endpoints = listOf(
-                "${baseUrl}api/bookings",
-                "${baseUrl}api/orders",
-                "${baseUrl}api/bookings/create",
-                "${baseUrl}api/photographer/bookings"
-            )
-            var lastCode = -1
-            var lastBody = ""
-            var success = false
+        lifecycleScope.launch {
+            try {
+                val response = ApiClient.apiService.createBooking(request)
+                if (response.isSuccessful && response.body() != null) {
+                    val bookingData = response.body()?.data
+                    val generatedOrderCode = bookingData?.bookingCode ?: "#PG-${(1000..9999).random()}"
+                    val bookingId = bookingData?.id ?: (1000..9999).random()
 
-            for (endpoint in endpoints) {
-                try {
-                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 15000
-                        readTimeout = 15000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                        setRequestProperty("Accept", "application/json")
+                    val newOrderJson = JSONObject().apply {
+                        put("id", bookingId)
+                        put("orderCode", generatedOrderCode)
+                        put("order_code", generatedOrderCode)
+                        put("photographerId", pProfileId)
+                        put("id_profile", pProfileId)
+                        put("photographerName", photographerName)
+                        put("photographerAvatar", avatarUrl)
+                        put("category", packageName ?: "Wisuda & Portrait Specialist")
+                        put("eventDate", selectedIsoDate)
+                        put("timeSlot", selectedTimeSlot)
+                        put("location", location)
+                        put("notes", notes)
+                        put("paymentMethod", selectedPaymentMethod)
+                        put("totalPrice", bookingData?.totalAmount ?: currentTotal)
+                        put("status", "pending_payment")
                     }
 
-                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                        writer.write(payload)
-                        writer.flush()
-                    }
+                    saveNewOrderToLocalStorage(newOrderJson)
 
-                    val code = conn.responseCode
-                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                    val body = stream?.let {
-                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                    }.orEmpty()
-                    conn.disconnect()
+                    pbLoadingCheckout.visibility = View.GONE
+                    btnConfirmAndPay.isEnabled = true
+                    btnConfirmAndPay.text = "Konfirmasi & Bayar"
 
-                    android.util.Log.d("BookingCheckout", "Endpoint $endpoint -> status: $code, body: $body")
+                    showOrderSuccessPopup(newOrderJson)
+                } else {
+                    val rawError = response.errorBody()?.string()
+                    val errorMessage = ApiClient.parseError(rawError)
+                    pbLoadingCheckout.visibility = View.GONE
+                    btnConfirmAndPay.isEnabled = true
+                    btnConfirmAndPay.text = "Konfirmasi & Bayar"
 
-                    lastCode = code
-                    lastBody = body
-
-                    if (code in 200..299) {
-                        success = true
-                        break
-                    } else if (code != 404) {
-                        break
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("BookingCheckout", "Error posting booking to $endpoint: ${e.message}", e)
-                    lastBody = e.localizedMessage.orEmpty()
+                    AlertDialog.Builder(this@BookingCheckoutActivity)
+                        .setTitle("Gagal Membuat Booking (HTTP ${response.code()})")
+                        .setMessage(errorMessage)
+                        .setPositiveButton("Tutup", null)
+                        .show()
                 }
-            }
-
-            // Save order locally as fallback/cache for client orders list
-            saveNewOrderToLocalStorage(newOrderJson)
-
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
+            } catch (e: Exception) {
                 pbLoadingCheckout.visibility = View.GONE
                 btnConfirmAndPay.isEnabled = true
                 btnConfirmAndPay.text = "Konfirmasi & Bayar"
 
-                showOrderSuccessPopup(newOrderJson)
+                Toast.makeText(
+                    this@BookingCheckoutActivity,
+                    "Gagal terhubung ke server: ${e.localizedMessage ?: e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -794,9 +763,8 @@ class BookingCheckoutActivity : AppCompatActivity() {
 
         btnPopViewOrders.setOnClickListener {
             dialog.dismiss()
-
             val intent = Intent(this, ClientOrdersActivity::class.java).apply {
-                putExtra("EXTRA_NEW_ORDER_JSON", orderJson.toString())
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             startActivity(intent)
             finish()
@@ -809,6 +777,11 @@ class BookingCheckoutActivity : AppCompatActivity() {
         return ApiClient.normalizeImageUrl(rawUrl)
     }
 
+    private fun formatRupiah(amount: Long): String {
+        val localeId = Locale.forLanguageTag("id-ID")
+        return NumberFormat.getNumberInstance(localeId).format(amount)
+    }
+
     private fun makeInitials(name: String): String {
         val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         return when {
@@ -816,11 +789,6 @@ class BookingCheckoutActivity : AppCompatActivity() {
             parts.size == 1 -> parts[0].take(2).uppercase(Locale.ROOT)
             else -> "${parts.first().first()}${parts.last().first()}".uppercase(Locale.ROOT)
         }
-    }
-
-    private fun formatRupiah(amount: Long): String {
-        val formatter = NumberFormat.getInstance(Locale.forLanguageTag("id-ID"))
-        return formatter.format(amount)
     }
 
     override fun onDestroy() {

@@ -25,22 +25,65 @@ data class PhotographerListResponse(
     val data: List<ClientPhotographer> = emptyList()
 )
 
+data class PhotographerUserSummary(
+    val id: Int? = null,
+    val name: String? = null,
+    @SerializedName("avatar_url") val avatarUrl: String? = null
+)
+
+data class ClientPortfolioItem(
+    val id: Int? = null,
+    val title: String? = null,
+    val description: String? = null,
+    @SerializedName("image_url") val imageUrl: String? = null,
+    @SerializedName("photo_url") val photoUrl: String? = null,
+    val url: String? = null,
+    val image: String? = null
+) {
+    fun resolvedUrl(): String? {
+        return listOf(imageUrl, photoUrl, url, image)
+            .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .firstOrNull()
+    }
+}
+
 data class ClientPhotographer(
-    @SerializedName("id_profile") val idProfile: Int = 0,
-    @SerializedName("id") val idAlt: Int = 0,
-    val name: String = "",
-    val specialty: String = "",
-    val category: String = "",
-    val city: String = "",
-    val rating: Double = 0.0,
-    @SerializedName("review_count") val reviewCount: Int = 0,
-    @SerializedName("price_per_hour") val pricePerHour: Long = 0L,
-    @SerializedName("is_verified") val isVerified: Boolean = true,
-    val photos: List<String> = emptyList(),
+    @SerializedName("id_profile") val idProfile: Int? = 0,
+    @SerializedName("id") val idAlt: Int? = 0,
+    val name: String? = "",
+    val user: PhotographerUserSummary? = null,
+    val specialty: String? = "",
+    val category: String? = "",
+    val city: String? = "",
+    val rating: Double? = 0.0,
+    @SerializedName("review_count") val reviewCount: Int? = 0,
+    @SerializedName("price_per_hour") val pricePerHour: Long? = 0L,
+    @SerializedName("is_verified") val isVerified: Boolean? = true,
+    val photos: List<String>? = emptyList(),
+    val portfolios: List<ClientPortfolioItem>? = null,
     val avatar: String? = null,
     val badge: String? = null
 ) {
-    val id: Int get() = if (idProfile > 0) idProfile else idAlt
+    val id: Int get() = (idProfile ?: 0).let { if (it > 0) it else (idAlt ?: 0) }
+    val safeName: String
+        get() = name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: user?.name?.trim().orEmpty()
+    val safeSpecialty: String get() = specialty.orEmpty()
+    val safeCategory: String get() = category.orEmpty()
+    val safeCity: String get() = city.orEmpty()
+    val safeRating: Double get() = rating ?: 0.0
+    val safeReviewCount: Int get() = reviewCount ?: 0
+    val safePricePerHour: Long get() = pricePerHour ?: 0L
+    val safeIsVerified: Boolean get() = isVerified ?: true
+    val safePhotos: List<String>
+        get() {
+            val directPhotos = photos.orEmpty().mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
+            if (directPhotos.isNotEmpty()) return directPhotos
+            return portfolios.orEmpty().mapNotNull { it.resolvedUrl() }
+        }
+    val safeAvatar: String
+        get() = avatar?.trim()?.takeIf { it.isNotEmpty() }
+            ?: user?.avatarUrl?.trim().orEmpty()
 }
 
 object SimpleImageLoader {
@@ -110,15 +153,14 @@ class ClientPhotographerAdapter(
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
 
-        val baseName = item.name.trim().ifBlank { "Fotografer" }
+        val baseName = item.safeName.trim().ifBlank { "Fotografer" }
         holder.tvPhotographerName.text = baseName
         holder.viewOnlineStatus.visibility = View.VISIBLE
 
-        // Badge Handling
         val badgeText = when {
             !item.badge.isNullOrBlank() -> item.badge
-            item.isVerified -> "✔ Mitra Terverifikasi"
-            item.rating >= 4.9 -> "🔥 Top Rated"
+            item.safeIsVerified -> "✔ Mitra Terverifikasi"
+            item.safeRating >= 4.9 -> "🔥 Top Rated"
             else -> null
         }
 
@@ -143,10 +185,9 @@ class ClientPhotographerAdapter(
             holder.tvPhotographerBadge.visibility = View.GONE
         }
 
-        // Avatar Initials or Network Image
         val initials = makeInitials(baseName)
         holder.tvAvatarInitial.text = initials
-        val normalizedAvatar = normalizeImageUrl(item.avatar)
+        val normalizedAvatar = normalizeImageUrl(item.safeAvatar)
         if (normalizedAvatar.isNotEmpty()) {
             holder.ivPhotographerAvatar.visibility = View.VISIBLE
             holder.tvAvatarInitial.visibility = View.GONE
@@ -156,33 +197,29 @@ class ClientPhotographerAdapter(
             holder.tvAvatarInitial.visibility = View.VISIBLE
         }
 
-        // Specialty & Rating & City
-        val categoryText = item.specialty.trim()
-            .ifBlank { item.category.trim().ifBlank { "Wisuda & Portrait Specialist" } }
+        val categoryText = item.safeSpecialty.trim()
+            .ifBlank { item.safeCategory.trim().ifBlank { "Wisuda & Portrait Specialist" } }
         holder.tvPhotographerCategory.text = categoryText
 
-        // Rating
-        if (item.rating > 0.0) {
-            val ratingFormatted = String.format(Locale.US, "%.1f", item.rating)
-            holder.tvPhotographerRating.text = "⭐ $ratingFormatted (${item.reviewCount} ulasan)"
+        if (item.safeRating > 0.0) {
+            val ratingFormatted = String.format(Locale.US, "%.1f", item.safeRating)
+            holder.tvPhotographerRating.text = "⭐ $ratingFormatted (${item.safeReviewCount} ulasan)"
         } else {
             holder.tvPhotographerRating.text = "⭐ Baru (0 ulasan)"
         }
 
-        val cityText = item.city.trim().ifBlank { "Bengkalis" }
+        val cityText = item.safeCity.trim().ifBlank { "Bengkalis" }
         holder.tvPhotographerCity.text = "📍 $cityText"
 
-        // Price Formatting
         val localeId = Locale.forLanguageTag("id-ID")
         val formattedPrice = NumberFormat.getNumberInstance(localeId).format(
-            if (item.pricePerHour > 0L) item.pricePerHour else 350000L
+            if (item.safePricePerHour > 0L) item.safePricePerHour else 350000L
         )
         holder.tvPhotographerPrice.text = "Rp $formattedPrice /jam"
 
-        // Portfolio Images (3 items) with fallback if empty
         val portfolioViews = listOf(holder.ivPortfolio1, holder.ivPortfolio2, holder.ivPortfolio3)
         portfolioViews.forEachIndexed { idx, imageView ->
-            val photoUrl = item.photos.getOrNull(idx)
+            val photoUrl = item.safePhotos.getOrNull(idx)
             val normalizedPhoto = normalizeImageUrl(photoUrl)
             val targetUrl = if (normalizedPhoto.isNotEmpty()) {
                 normalizedPhoto
@@ -192,7 +229,6 @@ class ClientPhotographerAdapter(
             SimpleImageLoader.loadImage(targetUrl, imageView)
         }
 
-        // Click listeners
         holder.itemView.setOnClickListener { onDetailClick(item) }
         holder.btnBookPhotographer.setOnClickListener { onDetailClick(item) }
     }

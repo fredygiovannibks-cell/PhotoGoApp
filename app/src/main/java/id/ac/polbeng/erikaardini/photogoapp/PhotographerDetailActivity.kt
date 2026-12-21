@@ -72,6 +72,8 @@ class PhotographerDetailActivity : AppCompatActivity() {
     private lateinit var btnTabPackages: MaterialButton
     private lateinit var btnTabReviews: MaterialButton
 
+    private lateinit var tvReviewsCommentsList: TextView
+
     private var currentProfileId: Int = -1
     private var currentCity: String = "Bengkalis"
     private var currentRating: Double = 4.9
@@ -124,6 +126,7 @@ class PhotographerDetailActivity : AppCompatActivity() {
         btnTabReviews = findViewById(R.id.btnTabReviews)
         val btnBook = findViewById<MaterialButton>(R.id.btnBookPhotographer)
 
+        setupReviewsCommentsView()
         rvPortfolioGrid.layoutManager = GridLayoutManager(this, 2)
 
         btnBack.setOnClickListener { finish() }
@@ -166,10 +169,145 @@ class PhotographerDetailActivity : AppCompatActivity() {
 
         if (currentProfileId > 0) {
             fetchPhotographerDetail(currentProfileId)
+            fetchPhotographerReviews(currentProfileId)
         } else {
             renderPortfolios(JSONArray())
             renderPackages(JSONArray())
+            tvReviewsCommentsList.text = "Belum ada ulasan."
         }
+    }
+
+    private fun setupReviewsCommentsView() {
+        val density = resources.displayMetrics.density
+        val commentCard = MaterialCardView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (10 * density).toInt()
+            }
+            radius = 14 * density
+            cardElevation = 0f
+            setCardBackgroundColor(Color.parseColor("#F8FAFC"))
+            strokeColor = Color.parseColor("#E5E7EB")
+            strokeWidth = (1 * density).toInt()
+        }
+
+        val commentView = TextView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            text = "Memuat komentar ulasan..."
+            setTextColor(Color.parseColor("#111827"))
+            textSize = 13f
+            setLineSpacing(6f, 1.15f)
+            setPadding(
+                (14 * density).toInt(),
+                (12 * density).toInt(),
+                (14 * density).toInt(),
+                (12 * density).toInt()
+            )
+        }
+
+        commentCard.addView(commentView)
+
+        val summaryParent = tvDetailReviews.parent as? ViewGroup
+        val summaryCard = findAncestorCardView(summaryParent)
+        val targetContainer = summaryCard?.parent as? ViewGroup ?: summaryParent
+
+        if (targetContainer != null) {
+            val anchorView = summaryCard ?: tvDetailReviews
+            val idx = targetContainer.indexOfChild(anchorView)
+            if (idx >= 0) {
+                targetContainer.addView(commentCard, idx + 1)
+            } else {
+                targetContainer.addView(commentCard)
+            }
+        } else if (sectionReviews is ViewGroup) {
+            (sectionReviews as ViewGroup).addView(commentCard)
+        }
+
+        tvReviewsCommentsList = commentView
+    }
+
+    private fun findAncestorCardView(view: View?): MaterialCardView? {
+        var current = view
+        while (current != null) {
+            if (current is MaterialCardView) return current
+            current = current.parent as? View
+        }
+        return null
+    }
+
+    private fun fetchPhotographerReviews(profileId: Int) {
+        val baseUrl = ApiClient.BASE_URL.removeSuffix("/")
+        val url = "$baseUrl/photographers/$profileId/reviews"
+        val request = Request.Builder().url(url).get().build()
+
+        client.newCall(request).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    tvReviewsCommentsList.text = "Gagal memuat komentar ulasan."
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val isOk = response.isSuccessful
+                val bodyStr = response.body?.string().orEmpty()
+
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (!isOk || bodyStr.isBlank()) {
+                        tvReviewsCommentsList.text = "Belum ada komentar ulasan."
+                        return@runOnUiThread
+                    }
+
+                    try {
+                        val root = JSONObject(bodyStr)
+                        val dataObj = root.optJSONObject("data")
+                        val arr = when {
+                            dataObj?.optJSONArray("data") != null -> dataObj.optJSONArray("data")
+                            root.optJSONArray("data") != null -> root.optJSONArray("data")
+                            else -> JSONArray()
+                        } ?: JSONArray()
+
+                        if (arr.length() == 0) {
+                            tvReviewsCommentsList.text = "Belum ada komentar ulasan dari klien."
+                            return@runOnUiThread
+                        }
+
+                        val sb = StringBuilder()
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val ratingVal = item.optInt("rating", 0)
+                            val commentVal = item.optString("comment", "").trim()
+                                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                            val clientObj = item.optJSONObject("client")
+                            val rawName = clientObj?.optString("name", "")?.trim()
+                                .orEmpty()
+                                .ifBlank { "Klien" }
+                            val clientName = rawName.replaceFirstChar {
+                                if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+                            }
+
+                            sb.append("★ $ratingVal/5 • $clientName")
+                            if (commentVal != null) {
+                                sb.append("\n\"$commentVal\"")
+                            }
+                            if (i < arr.length() - 1) {
+                                sb.append("\n\n")
+                            }
+                        }
+
+                        tvReviewsCommentsList.text = sb.toString().trim()
+                    } catch (_: Exception) {
+                        tvReviewsCommentsList.text = "Gagal memproses komentar ulasan."
+                    }
+                }
+            }
+        })
     }
 
     private fun setupSectionTabs() {

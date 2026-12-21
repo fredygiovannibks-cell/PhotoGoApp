@@ -39,6 +39,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        ApiClient.init(applicationContext)
+
         toggleAuthMode = findViewById(R.id.toggleAuthMode)
         layoutRegisterExtra = findViewById(R.id.layoutRegisterExtra)
         etName = findViewById(R.id.etName)
@@ -120,9 +122,15 @@ class MainActivity : AppCompatActivity() {
                     LoginRequest(email = email, password = password)
                 )
                 if (response.isSuccessful && response.body() != null) {
-                    navigateToRoleDashboard(response.body()!!)
+                    val body = response.body()!!
+                    val token = body.data?.token?.takeIf { it.isNotBlank() }
+                        ?: body.token?.takeIf { it.isNotBlank() }
+                    if (!token.isNullOrBlank()) {
+                        SessionManager.saveAuthToken(this@MainActivity, token)
+                    }
+                    navigateToRoleDashboard(body)
                 } else {
-                    val errorText = response.errorBody()?.string() ?: response.body()?.message ?: "Respons tidak valid"
+                    val errorText = ApiClient.parseError(response.errorBody()?.string())
                     tvResult.text = "LOGIN GAGAL (HTTP ${response.code()})\n$errorText"
                 }
             } catch (e: Exception) {
@@ -154,6 +162,11 @@ class MainActivity : AppCompatActivity() {
                 )
                 if (response.isSuccessful && response.body() != null) {
                     val body = response.body()!!
+                    val token = body.data?.token?.takeIf { it.isNotBlank() }
+                        ?: body.token?.takeIf { it.isNotBlank() }
+                    if (!token.isNullOrBlank()) {
+                        SessionManager.saveAuthToken(this@MainActivity, token)
+                    }
                     val resolvedRole = extractRole(body) ?: role
                     tvResult.text = buildString {
                         append("REGISTER BERHASIL (HTTP ${response.code()})\n")
@@ -162,7 +175,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     showRegisterSuccessDialog(body.message ?: "Akun Anda berhasil terdaftar.")
                 } else {
-                    val errorText = response.errorBody()?.string() ?: response.body()?.message ?: "Respons tidak valid"
+                    val errorText = ApiClient.parseError(response.errorBody()?.string())
                     tvResult.text = "REGISTER GAGAL (HTTP ${response.code()})\n$errorText"
                 }
             } catch (e: Exception) {
@@ -188,49 +201,67 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun navigateToRoleDashboard(body: AuthResponse) {
-        val user = body.data
+        val authData = body.data
+        val userObj = authData?.user
+        val profileObj = authData?.photographerProfile
+
         val roleNormalized = (extractRole(body) ?: selectedRegisterRole).trim().lowercase()
 
         val userId = extractIntProperty(
-            sources = listOf(body, user),
-            names = listOf("userId", "user_id", "idUser", "id_user", "id"),
+            sources = listOf(body, authData, userObj),
+            names = listOf("id", "userId", "user_id", "idUser", "id_user"),
             defaultValue = 0
         )
 
         val resolvedName = extractStringProperty(
-            sources = listOf(body, user),
-            names = listOf("userName", "user_name", "name"),
+            sources = listOf(body, authData, userObj),
+            names = listOf("name", "userName", "user_name"),
             defaultValue = etName.text.toString().trim().ifEmpty { "Fotografer" }
         )
 
         val resolvedProfileId = extractIntProperty(
-            sources = listOf(body, user),
-            names = listOf("profileId", "profile_id", "idProfile", "id_profile"),
+            sources = listOf(profileObj, authData, body),
+            names = listOf("id", "profileId", "profile_id", "idProfile", "id_profile"),
             defaultValue = if (userId > 0) userId else -1
         )
 
         val resolvedEmail = extractStringProperty(
-            sources = listOf(user, body),
+            sources = listOf(userObj, authData, body),
             names = listOf("email"),
             defaultValue = etEmail.text.toString().trim()
         )
 
         val resolvedPhone = extractStringProperty(
-            sources = listOf(user, body),
+            sources = listOf(userObj, authData, body),
             names = listOf("phone"),
             defaultValue = etPhone.text.toString().trim()
         )
 
+        val tokenStr = authData?.token?.takeIf { it.isNotBlank() }
+            ?: body.token?.takeIf { it.isNotBlank() }
+
         val isPhotographer = roleNormalized == "photographer" || roleNormalized == "fotografer"
 
-        val targetIntent = if (isPhotographer) {
+        if (isPhotographer) {
             SessionManager.savePhotographerSession(
                 context = this,
                 profileId = resolvedProfileId,
                 userName = resolvedName,
                 userId = userId,
-                role = "photographer"
+                role = "photographer",
+                token = tokenStr
             )
+        } else {
+            SessionManager.saveUserSession(
+                context = this,
+                userName = resolvedName,
+                userId = userId,
+                role = "client",
+                token = tokenStr
+            )
+        }
+
+        val targetIntent = if (isPhotographer) {
             Intent(this, PhotographerDashboardActivity::class.java)
         } else {
             Intent(this, ClientHomeActivity::class.java)
@@ -248,11 +279,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun extractRole(body: AuthResponse): String? {
-        val fromUser = body.data?.role?.trim()?.takeIf { it.isNotEmpty() }
+        val fromUser = body.data?.user?.role?.trim()?.takeIf { it.isNotEmpty() }
         if (fromUser != null) return fromUser
 
         val fromBody = extractStringProperty(
-            sources = listOf(body),
+            sources = listOf(body, body.data, body.data?.user),
             names = listOf("role"),
             defaultValue = ""
         ).trim()

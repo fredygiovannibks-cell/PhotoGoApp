@@ -23,17 +23,45 @@ data class RegisterRequest(
 )
 
 data class AuthResponse(
+    @SerializedName("success")
+    val success: Boolean = false,
     @SerializedName("status")
     val status: Boolean? = null,
     @SerializedName("message")
     val message: String? = null,
+    @SerializedName(value = "token", alternate = ["access_token", "plainTextToken"])
+    val token: String? = null,
     @SerializedName("data")
-    val data: UserData? = null
+    val data: AuthData? = null
+)
+
+data class AuthData(
+    @SerializedName(value = "token", alternate = ["access_token", "plainTextToken"])
+    val token: String? = null,
+    @SerializedName("token_type")
+    val tokenType: String? = null,
+    @SerializedName("user")
+    val user: UserData? = null,
+    @SerializedName("verification_status")
+    val verificationStatus: String? = null,
+    @SerializedName("photographer_profile")
+    val photographerProfile: PhotographerProfileData? = null
+)
+
+data class PhotographerProfileData(
+    @SerializedName("id")
+    val id: Int? = null,
+    @SerializedName("user_id")
+    val userId: Int? = null,
+    @SerializedName("verification_status")
+    val verificationStatus: String? = null
 )
 
 data class UserData(
-    @SerializedName("id_user", alternate = ["id"])
-    val idUser: Int? = null,
+    @SerializedName("id")
+    val id: Int? = null,
+    @SerializedName("id_user")
+    val idUserAlt: Int? = null,
     @SerializedName("name")
     val name: String? = null,
     @SerializedName("email")
@@ -41,5 +69,9 @@ data class UserData(
     @SerializedName("role")
     val role: String? = null,
     @SerializedName("phone")
-    val phone: String? = null
-)
+    val phone: String? = null,
+    @SerializedName("avatar_url")
+    val avatarUrl: String? = null
+) {
+    val idResolved: Int get() = id ?: idUserAlt ?: -1
+}
