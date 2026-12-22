@@ -47,6 +47,8 @@ class ClientOrdersActivity : AppCompatActivity() {
     private lateinit var btnTabPending: MaterialButton
     private lateinit var btnTabScheduled: MaterialButton
     private lateinit var btnTabCompleted: MaterialButton
+    private var layoutHistoryActionBar: LinearLayout? = null
+    private var btnClearAllHistory: MaterialButton? = null
     private lateinit var rvOrders: RecyclerView
     private lateinit var tvEmptyOrders: TextView
     private lateinit var bottomNavClient: BottomNavigationView
@@ -79,6 +81,8 @@ class ClientOrdersActivity : AppCompatActivity() {
         btnTabPending = findViewById(R.id.btnTabPending)
         btnTabScheduled = findViewById(R.id.btnTabScheduled)
         btnTabCompleted = findViewById(R.id.btnTabCompleted)
+        layoutHistoryActionBar = findViewById(R.id.layoutHistoryActionBar)
+        btnClearAllHistory = findViewById(R.id.btnClearAllHistory)
         rvOrders = findViewById(R.id.rvClientOrders)
         tvEmptyOrders = findViewById(R.id.tvEmptyClientOrders)
         bottomNavClient = findViewById(R.id.bottomNavClient)
@@ -150,7 +154,13 @@ class ClientOrdersActivity : AppCompatActivity() {
                 }
             },
             onAction2Click = { order ->
-                if (isDeliveredStatus(order.status)) {
+                if (isRejectedOrCancelledStatus(order.status)) {
+                    val intent = Intent(this, ClientHomeActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    }
+                    startActivity(intent)
+                    overridePendingTransition(0, 0)
+                } else if (isDeliveredStatus(order.status)) {
                     completeOrderApiAndLocal(order)
                 } else if (isCompletedStatus(order.status)) {
                     fetchAndDownloadOrderPhotos(order)
@@ -164,10 +174,41 @@ class ClientOrdersActivity : AppCompatActivity() {
                         Toast.makeText(this, "Lokasi: $locQuery", Toast.LENGTH_SHORT).show()
                     }
                 }
+            },
+            onDeleteHistoryClick = { order ->
+                showDeleteSingleHistoryDialog(order)
             }
         )
         rvOrders.layoutManager = LinearLayoutManager(this)
         rvOrders.adapter = orderAdapter
+    }
+
+    private fun showDeleteSingleHistoryDialog(order: ClientOrder) {
+        val codeLabel = order.orderCode.ifBlank { "#PG-${1000 + (order.id % 9000)}" }
+        AlertDialog.Builder(this)
+            .setTitle("Hapus Riwayat?")
+            .setMessage("Riwayat pesanan $codeLabel akan dihapus dari daftar Anda.")
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Hapus") { _, _ ->
+                HiddenOrderHistoryManager.hideOrder(this, order)
+                applyFilter()
+                Toast.makeText(this, "Riwayat $codeLabel dihapus.", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showDeleteAllHistoryDialog(visibleHistoryOrders: List<ClientOrder>) {
+        if (visibleHistoryOrders.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("Hapus Semua Riwayat?")
+            .setMessage("Semua riwayat pesanan pada tab Selesai (${visibleHistoryOrders.size} item) akan dihapus dari daftar Anda.")
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Hapus Semua") { _, _ ->
+                HiddenOrderHistoryManager.hideOrders(this, visibleHistoryOrders)
+                applyFilter()
+                Toast.makeText(this, "Semua riwayat pesanan dihapus.", Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     private fun showReviewDialog(order: ClientOrder) {
@@ -568,9 +609,17 @@ class ClientOrdersActivity : AppCompatActivity() {
                 if (response.isSuccessful) {
                     val index = findOrderIndex(order)
                     if (index != -1) {
-                        allOrders[index] = allOrders[index].copy(status = "Dibatalkan")
+                        allOrders[index] = allOrders[index].copy(
+                            status = "Dibatalkan",
+                            rejectionReason = reason
+                        )
                     } else {
-                        allOrders.add(order.copy(status = "Dibatalkan"))
+                        allOrders.add(
+                            order.copy(
+                                status = "Dibatalkan",
+                                rejectionReason = reason
+                            )
+                        )
                     }
                     saveAllOrdersToCache()
                     applyFilter()
@@ -648,6 +697,7 @@ class ClientOrdersActivity : AppCompatActivity() {
                     put("paymentMethod", item.paymentMethod)
                     put("totalPrice", item.totalPrice)
                     put("status", item.status)
+                    put("rejectionReason", item.rejectionReason ?: JSONObject.NULL)
                 }
                 array.put(obj)
             }
@@ -738,7 +788,9 @@ class ClientOrdersActivity : AppCompatActivity() {
                             val existing = allOrders[localIdx]
                             allOrders[localIdx] = fetched.copy(
                                 notes = fetched.notes.ifBlank { existing.notes },
-                                paymentMethod = fetched.paymentMethod.ifBlank { existing.paymentMethod }
+                                paymentMethod = fetched.paymentMethod.ifBlank { existing.paymentMethod },
+                                rejectionReason = fetched.rejectionReason?.takeIf { it.isNotBlank() }
+                                    ?: existing.rejectionReason
                             )
                         }
                     }
@@ -766,13 +818,18 @@ class ClientOrdersActivity : AppCompatActivity() {
     private fun isCompletedStatus(status: String): Boolean =
         status.contains("Selesai", ignoreCase = true) || status.equals("completed", ignoreCase = true)
 
-    private fun isCancelledStatus(status: String): Boolean =
-        status.contains("Dibatalkan", ignoreCase = true) ||
+    private fun isRejectedOrCancelledStatus(status: String): Boolean =
+        status.contains("Ditolak", ignoreCase = true) ||
+                status.contains("Dibatalkan", ignoreCase = true) ||
                 status.contains("Batal", ignoreCase = true) ||
                 status.contains("Kedaluwarsa", ignoreCase = true) ||
+                status.equals("rejected", ignoreCase = true) ||
                 status.equals("cancelled", ignoreCase = true) ||
                 status.equals("canceled", ignoreCase = true) ||
                 status.equals("expired", ignoreCase = true)
+
+    private fun isCancelledStatus(status: String): Boolean =
+        isRejectedOrCancelledStatus(status)
 
     private fun isDeliveredStatus(status: String): Boolean =
         status.contains("Foto Terkirim", ignoreCase = true) ||
@@ -789,35 +846,47 @@ class ClientOrdersActivity : AppCompatActivity() {
                 status.equals("in_progress", ignoreCase = true)
 
     private fun applyFilter() {
+        val visibleOrders = HiddenOrderHistoryManager.filterVisibleOrders(this, allOrders)
+
+        val visibleHistoryOrders = visibleOrders.filter {
+            isCompletedStatus(it.status) || isRejectedOrCancelledStatus(it.status)
+        }
+
         val filtered = when (currentFilterTab) {
-            "Selesai" -> allOrders.filter { isCompletedStatus(it.status) }
-            "Dijadwalkan" -> allOrders.filter {
+            "Selesai" -> visibleHistoryOrders
+            "Dijadwalkan" -> visibleOrders.filter {
                 !isCompletedStatus(it.status) &&
-                        !isCancelledStatus(it.status) &&
+                        !isRejectedOrCancelledStatus(it.status) &&
                         isScheduledStatus(it.status)
             }
-            else -> allOrders.filter {
+            else -> visibleOrders.filter {
                 !isCompletedStatus(it.status) &&
-                        !isCancelledStatus(it.status) &&
+                        !isRejectedOrCancelledStatus(it.status) &&
                         !isScheduledStatus(it.status)
             }
         }
 
-        val pendingCount = allOrders.count {
+        val pendingCount = visibleOrders.count {
             !isCompletedStatus(it.status) &&
-                    !isCancelledStatus(it.status) &&
+                    !isRejectedOrCancelledStatus(it.status) &&
                     !isScheduledStatus(it.status)
         }
-        val scheduledCount = allOrders.count {
+        val scheduledCount = visibleOrders.count {
             !isCompletedStatus(it.status) &&
-                    !isCancelledStatus(it.status) &&
+                    !isRejectedOrCancelledStatus(it.status) &&
                     isScheduledStatus(it.status)
         }
-        val completedCount = allOrders.count { isCompletedStatus(it.status) }
+        val completedCount = visibleHistoryOrders.size
 
         btnTabPending.text = "Menunggu ($pendingCount)"
         btnTabScheduled.text = "Dijadwalkan ($scheduledCount)"
         btnTabCompleted.text = "Selesai ($completedCount)"
+
+        val showHistoryActions = currentFilterTab == "Selesai" && visibleHistoryOrders.isNotEmpty()
+        layoutHistoryActionBar?.visibility = if (showHistoryActions) View.VISIBLE else View.GONE
+        btnClearAllHistory?.setOnClickListener {
+            showDeleteAllHistoryDialog(visibleHistoryOrders)
+        }
 
         if (filtered.isEmpty()) {
             rvOrders.visibility = View.GONE
@@ -843,6 +912,13 @@ class ClientOrdersActivity : AppCompatActivity() {
         val pay = obj.optString("paymentMethod", obj.optString("payment_method", "QRIS Instant"))
         val price = obj.optLong("totalPrice", obj.optLong("total_price", obj.optLong("price", 0L)))
         val rawStatus = obj.optString("status", "Menunggu")
+        val rawReason = obj.optString(
+            "rejectionReason",
+            obj.optString(
+                "rejection_reason",
+                obj.optString("cancel_reason", obj.optString("reason", ""))
+            )
+        ).trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 
         val statusNormalized = when (rawStatus.lowercase(Locale.ROOT)) {
             "pending", "pending_payment" -> "Menunggu"
@@ -850,6 +926,7 @@ class ClientOrdersActivity : AppCompatActivity() {
             "in_progress", "pemotretan berlangsung", "proses pemotretan" -> "Pemotretan Berlangsung"
             "delivered", "foto terkirim", "hasil foto dikirim" -> "Foto Terkirim"
             "completed", "selesai" -> "Selesai"
+            "rejected", "ditolak" -> "Ditolak"
             "cancelled", "canceled", "dibatalkan" -> "Dibatalkan"
             "expired", "kedaluwarsa" -> "Kedaluwarsa"
             else -> if (rawStatus.isNotBlank()) rawStatus else "Menunggu"
@@ -868,7 +945,8 @@ class ClientOrdersActivity : AppCompatActivity() {
             notes = notes,
             paymentMethod = pay,
             totalPrice = price,
-            status = statusNormalized
+            status = statusNormalized,
+            rejectionReason = rawReason
         )
     }
 

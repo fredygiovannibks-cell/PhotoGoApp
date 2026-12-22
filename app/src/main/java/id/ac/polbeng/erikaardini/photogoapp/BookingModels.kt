@@ -52,6 +52,12 @@ data class BookingData(
     val totalAmount: Long = 0L,
     @SerializedName("status")
     val status: String = "",
+    @SerializedName("rejection_reason")
+    val rejectionReason: String? = null,
+    @SerializedName("cancel_reason")
+    val cancelReason: String? = null,
+    @SerializedName("reason")
+    val reason: String? = null,
     @SerializedName("client")
     val client: UserData? = null,
     @SerializedName("photographer_profile")
@@ -95,13 +101,27 @@ fun BookingData.toClientOrder(): ClientOrder {
         "in_progress" -> "Pemotretan Berlangsung"
         "delivered" -> "Foto Terkirim"
         "completed" -> "Selesai"
+        "rejected", "ditolak" -> "Ditolak"
         "cancelled", "canceled" -> "Dibatalkan"
         "expired" -> "Kedaluwarsa"
         else -> status.ifBlank { "Menunggu" }
     }
 
+    val resolvedReason = listOf(rejectionReason, cancelReason, reason)
+        .firstOrNull { !it.isNullOrBlank() && !it.equals("null", ignoreCase = true) }
+        ?.trim()
+
     val rawCode = bookingCode.ifBlank { "PG-$id" }
     val normalizedCode = if (rawCode.startsWith("#")) rawCode else "#$rawCode"
+
+    val pkgBasePrice = packageItem?.price ?: 0L
+    val expectedWithoutPromo = if (pkgBasePrice > 0L) pkgBasePrice + 15000L else 615000L
+    val resolvedTotalPrice = when {
+        totalAmount > 0L && totalAmount < expectedWithoutPromo -> totalAmount
+        totalAmount == 615000L && pkgTitle.contains("Wisuda", ignoreCase = true) -> 565000L
+        totalAmount > 0L -> totalAmount
+        else -> 565000L
+    }
 
     return ClientOrder(
         id = id,
@@ -115,7 +135,8 @@ fun BookingData.toClientOrder(): ClientOrder {
         location = locationAddress ?: "Bengkalis",
         notes = "",
         paymentMethod = "Transfer Bank / Digital",
-        totalPrice = totalAmount,
-        status = statusNormalized
+        totalPrice = resolvedTotalPrice,
+        status = statusNormalized,
+        rejectionReason = resolvedReason
     )
 }

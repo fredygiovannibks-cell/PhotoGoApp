@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
@@ -25,19 +26,22 @@ data class ClientOrder(
     val notes: String = "",
     @SerializedName("payment_method") val paymentMethod: String = "",
     @SerializedName("total_price") val totalPrice: Long = 0L,
-    val status: String = "Menunggu" // "Menunggu", "Dijadwalkan", "Pemotretan Berlangsung", "Foto Terkirim", "Selesai", "Dibatalkan"
+    val status: String = "Menunggu", // "Menunggu", "Dijadwalkan", "Pemotretan Berlangsung", "Foto Terkirim", "Selesai", "Ditolak", "Dibatalkan"
+    @SerializedName("rejection_reason") val rejectionReason: String? = null
 )
 
 class ClientOrderAdapter(
     private var items: List<ClientOrder>,
     private val onCancelClick: (ClientOrder) -> Unit,
     private val onAction1Click: (ClientOrder) -> Unit,
-    private val onAction2Click: (ClientOrder) -> Unit
+    private val onAction2Click: (ClientOrder) -> Unit,
+    private val onDeleteHistoryClick: ((ClientOrder) -> Unit)? = null
 ) : RecyclerView.Adapter<ClientOrderAdapter.ViewHolder>() {
 
     class ViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val tvOrderCode: TextView = view.findViewById(R.id.tvCardOrderCode)
         val tvStatusBadge: TextView = view.findViewById(R.id.tvCardStatusBadge)
+        val btnDeleteHistory: ImageButton = view.findViewById(R.id.btnCardDeleteHistory)
         val ivPhotographerAvatar: ImageView = view.findViewById(R.id.ivCardPhotographerAvatar)
         val tvAvatarInitial: TextView = view.findViewById(R.id.tvCardAvatarInitial)
         val viewOnlineStatus: View = view.findViewById(R.id.viewCardOnlineStatus)
@@ -45,6 +49,7 @@ class ClientOrderAdapter(
         val tvCategory: TextView = view.findViewById(R.id.tvCardCategory)
         val tvSchedule: TextView = view.findViewById(R.id.tvCardSchedule)
         val tvLocation: TextView = view.findViewById(R.id.tvCardLocation)
+        val tvRejectionReason: TextView = view.findViewById(R.id.tvCardRejectionReason)
         val tvPaymentLabel: TextView = view.findViewById(R.id.tvCardPaymentLabel)
         val tvTotalPrice: TextView = view.findViewById(R.id.tvCardTotalPrice)
         val btnCardCancel: MaterialButton = view.findViewById(R.id.btnCardCancel)
@@ -83,6 +88,37 @@ class ClientOrderAdapter(
         holder.tvSchedule.text = "📅 $dateVal ($slotVal)"
         holder.tvLocation.text = "📍 ${item.location.ifBlank { "Bengkalis" }}"
 
+        val isRejected = item.status.contains("Ditolak", ignoreCase = true) ||
+                item.status.equals("rejected", ignoreCase = true)
+        val isCancelled = isRejected ||
+                item.status.contains("Dibatalkan", ignoreCase = true) ||
+                item.status.contains("Batal", ignoreCase = true) ||
+                item.status.equals("cancelled", ignoreCase = true) ||
+                item.status.equals("canceled", ignoreCase = true) ||
+                item.status.equals("expired", ignoreCase = true) ||
+                item.status.contains("Kedaluwarsa", ignoreCase = true)
+
+        val isCompleted = item.status.contains("Selesai", ignoreCase = true) ||
+                item.status.equals("completed", ignoreCase = true)
+
+        val isHistoryItem = isCancelled || isCompleted
+
+        val cleanReason = item.rejectionReason
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+        if (isCancelled) {
+            val reasonText = cleanReason ?: if (isRejected) {
+                "Ditolak oleh fotografer"
+            } else {
+                "Pesanan dibatalkan"
+            }
+            holder.tvRejectionReason.visibility = View.VISIBLE
+            holder.tvRejectionReason.text = "⚠️ Alasan: $reasonText"
+        } else {
+            holder.tvRejectionReason.visibility = View.GONE
+        }
+
         val payMethod = item.paymentMethod.ifBlank { "QRIS Instant" }
         holder.tvPaymentLabel.text = "Lunas ($payMethod)"
 
@@ -90,16 +126,17 @@ class ClientOrderAdapter(
         val formattedPrice = NumberFormat.getNumberInstance(localeId).format(if (item.totalPrice > 0) item.totalPrice else 665000L)
         holder.tvTotalPrice.text = "Rp $formattedPrice"
 
-        // Status badge & action buttons behavior
         when {
-            item.status.contains("Dibatalkan", ignoreCase = true) || item.status.contains("Batal", ignoreCase = true) -> {
-                holder.tvStatusBadge.text = "Dibatalkan"
+            isCancelled -> {
+                holder.tvStatusBadge.text = if (isRejected) "Ditolak" else "Dibatalkan"
                 holder.tvStatusBadge.setBackgroundColor(Color.parseColor("#FEE2E2"))
                 holder.tvStatusBadge.setTextColor(Color.parseColor("#991B1B"))
 
                 holder.btnCardCancel.visibility = View.GONE
                 holder.btnAction1.visibility = View.GONE
-                holder.btnCardAction2.visibility = View.GONE
+                holder.btnCardAction2.visibility = View.VISIBLE
+                holder.btnCardAction2.text = "Cari Fotografer"
+                holder.btnCardAction2.setBackgroundColor(Color.parseColor("#1D4ED8"))
             }
             item.status.contains("Foto Terkirim", ignoreCase = true) ||
                     item.status.contains("Hasil Foto Dikirim", ignoreCase = true) ||
@@ -119,7 +156,7 @@ class ClientOrderAdapter(
                 holder.btnCardAction2.text = "Selesaikan Pesanan"
                 holder.btnCardAction2.setBackgroundColor(Color.parseColor("#15803D"))
             }
-            item.status.contains("Selesai", ignoreCase = true) || item.status.equals("completed", ignoreCase = true) -> {
+            isCompleted -> {
                 holder.tvStatusBadge.text = "Selesai"
                 holder.tvStatusBadge.setBackgroundColor(Color.parseColor("#DCFCE7"))
                 holder.tvStatusBadge.setTextColor(Color.parseColor("#15803D"))
@@ -168,6 +205,15 @@ class ClientOrderAdapter(
             }
         }
 
+        holder.btnDeleteHistory.visibility = if (isHistoryItem && onDeleteHistoryClick != null) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+
+        holder.btnDeleteHistory.setOnClickListener {
+            onDeleteHistoryClick?.invoke(item)
+        }
         holder.btnCardCancel.setOnClickListener { onCancelClick(item) }
         holder.btnAction1.setOnClickListener { onAction1Click(item) }
         holder.btnCardAction2.setOnClickListener { onAction2Click(item) }

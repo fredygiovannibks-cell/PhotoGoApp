@@ -137,10 +137,35 @@
             </LinearLayout>
         </HorizontalScrollView>
 
+        <!-- Baris Aksi Hapus Semua Riwayat (Muncul saat tab Selesai aktif & ada item) -->
+        <LinearLayout
+            android:id="@+id/layoutHistoryActionBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnClearAllHistory"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:paddingHorizontal="8dp"
+                android:text="Hapus Semua"
+                android:textAllCaps="false"
+                android:textColor="#DC2626"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:layout_weight="1">
 
             <androidx.recyclerview.widget.RecyclerView

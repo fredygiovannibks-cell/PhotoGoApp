@@ -664,6 +664,12 @@ class BookingCheckoutActivity : AppCompatActivity() {
                     val bookingData = response.body()?.data
                     val generatedOrderCode = bookingData?.bookingCode ?: "#PG-${(1000..9999).random()}"
                     val bookingId = bookingData?.id ?: (1000..9999).random()
+                    val serverTotal = bookingData?.totalAmount ?: 0L
+                    val finalPaidAmount = if (serverTotal > 0L && serverTotal < currentBaseFee) {
+                        serverTotal
+                    } else {
+                        currentTotal
+                    }
 
                     val newOrderJson = JSONObject().apply {
                         put("id", bookingId)
@@ -679,7 +685,7 @@ class BookingCheckoutActivity : AppCompatActivity() {
                         put("location", location)
                         put("notes", notes)
                         put("paymentMethod", selectedPaymentMethod)
-                        put("totalPrice", bookingData?.totalAmount ?: currentTotal)
+                        put("totalPrice", finalPaidAmount)
                         put("status", "pending_payment")
                     }
 

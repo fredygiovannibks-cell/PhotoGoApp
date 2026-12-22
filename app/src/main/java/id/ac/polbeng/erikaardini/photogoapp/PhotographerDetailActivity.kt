@@ -156,7 +156,7 @@ class PhotographerDetailActivity : AppCompatActivity() {
                 putExtra("avatar", avatarUrlFromIntent)
 
                 val pkg = selectedPackage
-                if (pkg != null) {
+                if (pkg != null && pkg.id > 0) {
                     putExtra("id_package", pkg.id)
                     putExtra("package_id", pkg.id)
                     putExtra("package_name", pkg.name)
@@ -479,10 +479,14 @@ class PhotographerDetailActivity : AppCompatActivity() {
 
         for (i in 0 until pkgArray.length()) {
             val pkg = pkgArray.optJSONObject(i) ?: continue
-            val id = pkg.optInt("id_package", i)
-            val pkgName = pkg.optString("package_name", "Paket Layanan")
+            val id = if (pkg.has("id") && !pkg.isNull("id")) {
+                pkg.optInt("id", -1)
+            } else {
+                pkg.optInt("id_package", -1)
+            }
+            val pkgName = pkg.optString("package_name", pkg.optString("title", "Paket Layanan"))
             val pkgPrice = pkg.optDouble("price", 0.0).toLong()
-            val duration = pkg.optString("duration_hours", "")
+            val duration = pkg.optString("duration_hours", pkg.optString("duration_minutes", ""))
             val desc = pkg.optString("description", "")
             packages.add(
                 PackageUiItem(
